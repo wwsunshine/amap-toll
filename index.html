@@ -334,7 +334,9 @@ function sampleByDistance(pts, stepKm){
 function drive(a, b, kind){
   var policy = (kind === 'ground')
     ? AMap.DrivingPolicy.LEAST_FEE
-    : AMap.DrivingPolicy.LEAST_TIME;
+    : (kind === 'short')
+      ? AMap.DrivingPolicy.LEAST_DISTANCE
+      : AMap.DrivingPolicy.LEAST_TIME;
   // 单次失败就丢掉一整条候选会让同一路线两次结果不一样，这里给一次重试
   function attempt(left){
     return throttle().then(function(){
@@ -418,7 +420,28 @@ async function run(){
     var base = await driveFull(from, to);
     if (!base){ showErr('路线规划失败，可能是两点之间不可达'); return; }
 
-    var totalH = haversine(from, to);
+    // 起终点几乎重合：任何「上高速再下来」都是纯绕路，直接给结论，连扫描都不用跑
+    var straightKm = haversine(from, to);
+    if (base.km < 5 || straightKm < 1.5){
+      renderSameSpot(base, straightKm);
+      setStatus('完成'); setBar(1);
+      return;
+    }
+
+    // 免费路线：哪条路能不上高速。JS API 没有「不走高速」策略，
+    // 用「少收费」和「距离最短」两种策略各算一次，取过路费更低的那条当参照
+    setStatus('算免费路线作对比…'); setBar(.13);
+    var freeA = await drive(from, to, 'ground');
+    var freeB = await drive(from, to, 'short');
+    var free = null;
+    [freeA, freeB].forEach(function(f){
+      if (!f) return;
+      if (!free) { free = f; return; }
+      if (f.toll < free.toll) free = f;
+      else if (f.toll === free.toll && f.min < free.min) free = f;
+    });
+
+    var totalH = straightKm;
     var gateMax = Math.min(Math.max(totalH * 0.5, 30), 65);
 
     setStatus('沿实际路径搜收费站…'); setBar(.18);
@@ -564,6 +587,10 @@ async function run(){
     var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
     var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*0.95) };
 
+    // 免费路线（不花钱）如果「不比最省的收费方案慢」，收费方案就没有推荐价值：
+    // 多付钱还多花时间，直接推免费。两个维度都比不过才算免费赢。
+    var freeWins = !!(free && cheap && cheap.toll > 0 && free.toll === 0 && free.min <= cheap.hour * 60);
+
     var dbgEl2 = $('dbg');
     if (dbgEl2) dbgEl2.textContent = JSON.stringify({
       gateMax: Math.round(gateMax),
@@ -579,7 +606,7 @@ async function run(){
     var topRows = rows.slice(0,10);
     if (!topRows.some(function(r){ return r.entry===best.entry && r.exit===best.exit; })) topRows.push(best);
 
-    render(topRows, cheap, best, fastBase, { total: all.length, entries: entries.length, exits: exits.length });
+    render(topRows, cheap, best, fastBase, free, freeWins, { total: all.length, entries: entries.length, exits: exits.length });
     setStatus('完成'); setBar(1);
   } catch(e){
     showErr('出错了：' + (e && e.message ? e.message : e));
@@ -588,7 +615,22 @@ async function run(){
   }
 }
 
-function render(top, cheap, best, fastBase, stat){
+// 起终点几乎重合：不该出现任何「上高速再下来」的方案
+function renderSameSpot(base, straightKm){
+  var distTxt = straightKm < 1 ? Math.round(straightKm * 1000) + ' 米' : straightKm.toFixed(1) + ' km';
+  var kmTxt = Math.round(base.km * 10) / 10;
+  var minTxt = Math.round(base.min);
+  var html = '<div class="card">'
+    + '<div class="top"><div class="name">就在目的地旁边，不用上高速</div>'
+    + '<div class="price" style="color:#2ea44f">0<small>元</small></div></div>'
+    + '<div class="meta"><span>' + kmTxt + ' km</span><span>' + minTxt + ' 分钟</span><span>两点直线 ' + distTxt + '</span></div>'
+    + '</div>'
+    + '<div class="summary">起终点几乎重合（直线 ' + distTxt + '，开车 ' + kmTxt + ' km / ' + minTxt + ' 分钟）。'
+    + '这个距离上高速等于先绕到城外再折回来，<b>直接开过去就行，过路费 0 元</b>。</div>';
+  $('out').innerHTML = html;
+}
+
+function render(top, cheap, best, fastBase, free, freeWins, stat){
   var html = '';
   top.forEach(function(r, i){
     var isCheap = (r.entry === cheap.entry && r.exit === cheap.exit);
@@ -602,24 +644,52 @@ function render(top, cheap, best, fastBase, stat){
       + '</div>';
   });
 
-  html += '<div class="card">'
+  // 免费路线卡：这是「要不要花钱」的参照线，没有它，用户没法判断值不值
+  var freeCard = '';
+  if (free){
+    freeCard = '<div class="card">'
+      + '<div class="top"><div class="name">全程不走高速</div>'
+      + '<div class="price" style="color:#2ea44f">' + free.toll + '<small>元</small></div></div>'
+      + '<div class="meta"><span>' + Math.round(free.km) + ' km</span><span>' + (free.min/60).toFixed(2) + ' 小时</span>'
+      + '<span>' + (free.toll === 0 ? '免费通行' : '免不了费') + '</span></div>'
+      + (freeWins ? '<div class="tag best">推荐</div>' : '')
+      + '</div>';
+  }
+
+  var baseCard = '<div class="card">'
     + '<div class="top"><div class="name">全程直达</div>'
     + '<div class="price" style="color:#f0b429">' + fastBase.toll + '<small>元</small></div></div>'
     + '<div class="meta"><span>' + fastBase.km + ' km</span><span>' + fastBase.hour.toFixed(2) + ' 小时</span><span>最快</span></div>'
     + '</div>';
 
+  // 免费赢的时候把它顶到最前面，用户一眼看到该走哪条
+  html = (freeWins ? freeCard : '') + html + (freeWins ? '' : freeCard) + baseCard;
+
   var dMin = Math.round((cheap.hour - fastBase.hour) * 60);
   var dToll = fastBase.etc - cheap.etc;
   var perHour = dMin > 0 ? Math.round(dToll / (dMin/60)) : 0;
+  var fDiffMin = free ? Math.round(free.min - cheap.hour * 60) : 0;
 
-  html += '<div class="summary">'
-    + '最省钱：<b>' + cheap.entry + ' 上 → ' + cheap.exit + ' 下</b>，' + cheap.toll + ' 元 / ' + cheap.km + ' km / ' + cheap.hour.toFixed(2) + ' 小时<br>'
-    + '综合最优（按 60 元/小时折算）：<b>' + best.entry + ' → ' + best.exit + '</b>' + (best.entry===cheap.entry&&best.exit===cheap.exit?'（同上）':'') + '<br>'
-    + (dMin > 0 && dToll > 0
-        ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
-        : '直达就是最优，不用绕')
-    + '<br><span style="font-size:12px">共扫描 ' + stat.total + ' 个收费站（上口 ' + stat.entries + ' / 下口 ' + stat.exits + '）</span>'
-    + '</div>'
+  var summary;
+  if (freeWins){
+    summary = '建议走 <b>全程不走高速</b>：' + free.toll + ' 元 / ' + (free.min/60).toFixed(2) + ' 小时 / ' + Math.round(free.km) + ' km。'
+      + '收费方案里最省的是 <b>' + cheap.entry + ' → ' + cheap.exit + '</b>（' + cheap.toll + ' 元 / ' + cheap.hour.toFixed(2) + ' 小时），'
+      + '多花 <b>' + cheap.etc + ' 元</b>，时间上还' + (fDiffMin < 0 ? '慢 <b>' + Math.abs(fDiffMin) + ' 分钟</b>' : '不占优势')
+      + '——花钱买不到时间，不值。';
+  } else {
+    summary = '最省钱：<b>' + cheap.entry + ' 上 → ' + cheap.exit + ' 下</b>，' + cheap.toll + ' 元 / ' + cheap.km + ' km / ' + cheap.hour.toFixed(2) + ' 小时<br>'
+      + '综合最优（按 60 元/小时折算）：<b>' + best.entry + ' → ' + best.exit + '</b>' + (best.entry===cheap.entry&&best.exit===cheap.exit?'（同上）':'') + '<br>'
+      + (dMin > 0 && dToll > 0
+          ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
+          : '直达就是最优，不用绕');
+    if (free){
+      summary += '<br>不走高速：' + free.toll + ' 元 / ' + (free.min/60).toFixed(2) + ' 小时'
+        + (fDiffMin > 0 ? '，比最省方案慢 <b>' + fDiffMin + ' 分钟</b>' : '，比最省方案还快 <b>' + Math.abs(fDiffMin) + ' 分钟</b>');
+    }
+    summary += '<br><span style="font-size:12px">共扫描 ' + stat.total + ' 个收费站（上口 ' + stat.entries + ' / 下口 ' + stat.exits + '）</span>';
+  }
+
+  html += '<div class="summary">' + summary + '</div>'
     + '<div class="summary warn" style="font-size:12px">'
     + '收费为高德估算，与实付有 5~15% 偏差，看相对排序更可靠。手机上算的是精简版（探测点比电脑版少），结论可能少一两条，但最省钱那条通常一致。'
     + '</div>';
