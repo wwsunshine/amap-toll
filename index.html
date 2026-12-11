@@ -472,7 +472,7 @@ async function run(){
         if (en.clean === ex.clean) return;
         // 两端地面段粗略估一下：超过 70km 的组合精算时也会被砍掉，
         // 提前排除能省下名额给真正有机会的组合（汪桥、白马寺就是被这条挡的）
-        if (en.toStart * 1.8 > 70 || ex.toEnd * 1.8 > 70) return;
+        if (en.toStart * 1.4 > 70 || ex.toEnd * 1.4 > 70) return;
         var estKm = haversine(en, ex) * 1.28;
         var estToll = estKm * 0.45;
         var estMin = (en.toStart*1.35/40*60) + (estKm/85*60) + (ex.toEnd*1.35/40*60);
@@ -549,7 +549,7 @@ async function run(){
       var mid = await drive(pk.en, pk.ex, 'high');
       var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean];
       if (!ins || !outs || !mid){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' req'); continue; }
-      if (ins.km > 70 || outs.km > 70){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' far'); continue; }
+      if (ins.km > 85 || outs.km > 85){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' far'); continue; }
       if (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
       rows.push({
         entry: pk.en.clean, exit: pk.ex.clean,
