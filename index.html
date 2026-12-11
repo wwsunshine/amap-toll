@@ -289,6 +289,45 @@ function locateMe(){
 }
 
 
+// 直达基线，同时把整条路线的轨迹点带回来——探测收费站必须沿真实路径走
+// （用起终点直线采样会漏掉偏离直线的高速口，江陵、白马寺就是这么被漏掉的）
+function driveFull(a, b){
+  function attempt(left){
+    return throttle().then(function(){
+      return new Promise(function(resolve){
+        var d = new AMap.Driving({
+          policy: AMap.DrivingPolicy.LEAST_TIME,
+          map: null, hideMarkers: true, extensions: 'all'
+        });
+        d.search(new AMap.LngLat(a.lng, a.lat), new AMap.LngLat(b.lng, b.lat), function(status, result){
+          if (status === 'complete' && result.routes && result.routes.length){
+            var r = result.routes[0], pts = [];
+            (r.steps || []).forEach(function(st){
+              (st.path || []).forEach(function(p){ pts.push({ lng: p.lng, lat: p.lat }); });
+            });
+            resolve({ km: r.distance / 1000, min: r.time / 60, toll: parseFloat(r.tolls || 0) || 0, pts: pts });
+          } else if (left > 0){
+            setTimeout(function(){ resolve(attempt(left - 1)); }, 350);
+          } else resolve(null);
+        });
+      });
+    });
+  }
+  return attempt(1);
+}
+
+// 沿轨迹按累计里程等距取点
+function sampleByDistance(pts, stepKm){
+  if (!pts || pts.length < 2) return [];
+  var out = [pts[0]], acc = 0, next = stepKm;
+  for (var i = 1; i < pts.length; i++){
+    acc += haversine(pts[i-1], pts[i]);
+    if (acc >= next){ out.push(pts[i]); next += stepKm; }
+  }
+  return out;
+}
+
+
 // JS API 没有「不走高速」策略，地面段用 LEAST_FEE 近似（会尽量少上高速）
 // 注意：不能在顶层读 AMap.DrivingPolicy，脚本是异步加载的，那时 AMap 还不存在
 function drive(a, b, kind){
@@ -375,21 +414,27 @@ async function run(){
     if (!to){   showErr('终点没找到，换个更具体的写法试试'); return; }
 
     setStatus('算直达基线…'); setBar(.1);
-    var base = await drive(from, to, 'high');
+    var base = await driveFull(from, to);
     if (!base){ showErr('路线规划失败，可能是两点之间不可达'); return; }
 
     var totalH = haversine(from, to);
-    var gateMax = Math.min(Math.max(totalH * 0.42, 30), 60);
+    var gateMax = Math.min(Math.max(totalH * 0.5, 30), 65);
 
-    setStatus('沿路搜收费站…'); setBar(.18);
-    // 搜索接口单次最多回 25 条、按距离排序，所以一圈会把中距离的口挤掉。
-    // 起终点各分 3 圈查（近/中/远），再叠一条沿线走廊，才不会漏掉汊河、万全这种 20~35km 的口。
+    setStatus('沿实际路径搜收费站…'); setBar(.18);
+    // 关键：沿「实际行车轨迹」每 15km 取一个探测点，而不是沿起终点直线。
+    // 高速往往不走直线，江陵、白马寺这类偏离直线的口，直线采样永远搜不到。
     var probes = [];
-    for (var pi = 1; pi < 8; pi++){
-      var tt = pi / 8;
-      probes.push({ c: { lng: from.lng + (to.lng - from.lng) * tt, lat: from.lat + (to.lat - from.lat) * tt }, r: 10000 });
+    var pathProbes = sampleByDistance(base.pts, 15);
+    pathProbes.forEach(function(p){ probes.push({ c: p, r: 12000 }); });
+    if (!pathProbes.length){
+      // 拿不到轨迹时退回直线采样，至少不至于空转
+      for (var pi = 1; pi < 8; pi++){
+        var tt = pi / 8;
+        probes.push({ c: { lng: from.lng + (to.lng - from.lng) * tt, lat: from.lat + (to.lat - from.lat) * tt }, r: 10000 });
+      }
     }
-    [8000, 20000, 45000].forEach(function(rr){
+    // 起终点再补两圈，覆盖刚好贴着城区的口
+    [10000, 30000, 45000].forEach(function(rr){
       probes.push({ c: from, r: rr });
       probes.push({ c: to,   r: rr });
     });
