@@ -482,6 +482,7 @@ async function run(){
     // 只看高速段会把汪桥这种「离起点近、离终点还差 60km」的口排到前面，
     // 真正该选的江陵、白马寺反而一条都进不了候选。
     var byScore = function(a,b){ return a.estScore-b.estScore; };
+    var byToll  = function(a,b){ return a.estToll-b.estToll; };
     var byEntry = {}, byExit = {}, picks = [], seenKey = {};
     function addPick(r){
       var k = r.en.clean + '|' + r.ex.clean;
@@ -491,10 +492,25 @@ async function run(){
       (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r);
       (byExit[r.ex.clean]  = byExit[r.ex.clean]  || []).push(r);
     });
-    Object.keys(byEntry).forEach(function(k){ byEntry[k].sort(byScore).slice(0,3).forEach(addPick); });
+    // 每个上口取两组候选：
+    // ① 综合最便宜 3 个（estScore 小，通常是离终点近的城区口）
+    // ② 高速段最短 2 个（estToll 小，通常是江陵北这种离终点 30km 的远口）
+    // 只按 estScore 取会系统性砍掉第 ② 类：远口地面时间长，估算分被拉高，
+    // 但它的高速里程短、实际过路费低，恒大名都这条最省的就是瞿家湾→江陵北。
+    Object.keys(byEntry).forEach(function(k){
+      var arr = byEntry[k], got = {};
+      var take = function(list){
+        list.forEach(function(r){
+          var kk = r.en.clean + '|' + r.ex.clean;
+          if (!got[kk]){ got[kk] = 1; addPick(r); }
+        });
+      };
+      take(arr.slice().sort(byScore).slice(0,3));
+      take(arr.slice().sort(byToll).slice(0,2));
+    });
     Object.keys(byExit).forEach(function(k){  byExit[k].sort(byScore).slice(0,1).forEach(addPick); });
     rough.sort(byScore).slice(0,10).forEach(addPick);
-    picks = picks.slice(0, 48);
+    picks = picks.slice(0, 54);
 
     console.log('[AMAP-DBG]', JSON.stringify({
       gateMax: Math.round(gateMax),
