@@ -612,7 +612,7 @@ async function run(){
     var topRows = rows.slice(0,10);
     if (!topRows.some(function(r){ return r.entry===best.entry && r.exit===best.exit; })) topRows.push(best);
 
-    render(topRows, cheap, best, fastBase, free, freeWins, { total: all.length, entries: entries.length, exits: exits.length });
+    render(topRows, cheap, best, fastBase, free, freeWins, payHour, { total: all.length, entries: entries.length, exits: exits.length });
     setStatus('完成'); setBar(1);
   } catch(e){
     showErr('出错了：' + (e && e.message ? e.message : e));
@@ -636,7 +636,7 @@ function renderSameSpot(base, straightKm){
   $('out').innerHTML = html;
 }
 
-function render(top, cheap, best, fastBase, free, freeWins, stat){
+function render(top, cheap, best, fastBase, free, freeWins, payHour, stat){
   var html = '';
   top.forEach(function(r, i){
     var isCheap = (r.entry === cheap.entry && r.exit === cheap.exit);
