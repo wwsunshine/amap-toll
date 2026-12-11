@@ -587,9 +587,15 @@ async function run(){
     var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
     var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*0.95) };
 
-    // 免费路线（不花钱）如果「不比最省的收费方案慢」，收费方案就没有推荐价值：
-    // 多付钱还多花时间，直接推免费。两个维度都比不过才算免费赢。
-    var freeWins = !!(free && cheap && cheap.toll > 0 && free.toll === 0 && free.min <= cheap.hour * 60);
+    // 免费路线（不花钱）对比最省收费方案，两个维度都看：
+    // ① 免费不比收费慢 → 收费没有任何理由
+    // ② 收费只是略快，但多花的钱折成时薪超过 60 元/小时 → 花钱买不到相称的时间，仍推免费
+    var payHour = Infinity;
+    if (free && cheap && cheap.toll > 0 && free.min > cheap.hour * 60){
+      payHour = cheap.etc / ((free.min - cheap.hour * 60) / 60);
+    }
+    var freeWins = !!(free && cheap && cheap.toll > 0 && free.toll === 0 &&
+      (free.min <= cheap.hour * 60 || payHour > 60));
 
     var dbgEl2 = $('dbg');
     if (dbgEl2) dbgEl2.textContent = JSON.stringify({
@@ -672,10 +678,11 @@ function render(top, cheap, best, fastBase, free, freeWins, stat){
 
   var summary;
   if (freeWins){
-    summary = '建议走 <b>全程不走高速</b>：' + free.toll + ' 元 / ' + (free.min/60).toFixed(2) + ' 小时 / ' + Math.round(free.km) + ' km。'
+    summary = '建议走 <b>全程不走高速</b>：' + free.toll + ' 元 / ' + Math.round(free.km) + ' km / ' + (free.min/60).toFixed(2) + ' 小时。'
       + '收费方案里最省的是 <b>' + cheap.entry + ' → ' + cheap.exit + '</b>（' + cheap.toll + ' 元 / ' + cheap.hour.toFixed(2) + ' 小时），'
-      + '多花 <b>' + cheap.etc + ' 元</b>，时间上还' + (fDiffMin < 0 ? '慢 <b>' + Math.abs(fDiffMin) + ' 分钟</b>' : '不占优势')
-      + '——花钱买不到时间，不值。';
+      + (fDiffMin <= 0
+          ? '花了钱还更慢，没有任何理由上高速。'
+          : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + cheap.etc + ' 元</b>，折合 <b>' + Math.round(payHour) + ' 元/小时</b>，不值。');
   } else {
     summary = '最省钱：<b>' + cheap.entry + ' 上 → ' + cheap.exit + ' 下</b>，' + cheap.toll + ' 元 / ' + cheap.km + ' km / ' + cheap.hour.toFixed(2) + ' 小时<br>'
       + '综合最优（按 60 元/小时折算）：<b>' + best.entry + ' → ' + best.exit + '</b>' + (best.entry===cheap.entry&&best.exit===cheap.exit?'（同上）':'') + '<br>'
