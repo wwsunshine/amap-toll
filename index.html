@@ -459,7 +459,9 @@ async function run(){
     }
 
     var all = Object.keys(pool).map(function(k){ return pool[k]; });
-    var entries = all.filter(function(t){ return t.toStart <= gateMax; }).sort(function(a,b){ return a.toStart-b.toStart; });
+    // 上口取离起点最近的 8 个：跑 30km 去远处上高速不现实，留着只会挤占精算名额
+    var entries = all.filter(function(t){ return t.toStart <= gateMax; })
+                     .sort(function(a,b){ return a.toStart-b.toStart; }).slice(0, 8);
     var exits   = all.filter(function(t){ return t.toEnd   <= gateMax; }).sort(function(a,b){ return a.toEnd-b.toEnd; });
     if (!entries.length || !exits.length){ showErr('没找到合适的收费站，换个大一点的城市名试试'); return; }
 
@@ -489,10 +491,10 @@ async function run(){
       (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r);
       (byExit[r.ex.clean]  = byExit[r.ex.clean]  || []).push(r);
     });
-    Object.keys(byEntry).forEach(function(k){ byEntry[k].sort(byScore).slice(0,2).forEach(addPick); });
-    Object.keys(byExit).forEach(function(k){  byExit[k].sort(byScore).slice(0,2).forEach(addPick); });
+    Object.keys(byEntry).forEach(function(k){ byEntry[k].sort(byScore).slice(0,3).forEach(addPick); });
+    Object.keys(byExit).forEach(function(k){  byExit[k].sort(byScore).slice(0,1).forEach(addPick); });
     rough.sort(byScore).slice(0,10).forEach(addPick);
-    picks = picks.slice(0, 40);
+    picks = picks.slice(0, 48);
 
     console.log('[AMAP-DBG]', JSON.stringify({
       gateMax: Math.round(gateMax),
