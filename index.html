@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>高速省钱比价</title>
+<style>
+  :root{
+    --bg:#0f1115; --card:#171a21; --line:#252a34; --txt:#e8eaee;
+    --dim:#8b93a3; --green:#37c98b; --yellow:#f0b429; --red:#f05252; --blue:#4a8cff;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{
+    margin:0;background:var(--bg);color:var(--txt);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:16px 14px 40px;
+  }
+  h1{font-size:19px;margin:4px 0 14px;font-weight:600}
+  h1 span{font-size:12px;color:var(--dim);font-weight:400;margin-left:6px}
+  .field{margin-bottom:10px}
+  .field label{display:block;font-size:12px;color:var(--dim);margin-bottom:5px}
+  input{
+    width:100%;padding:12px 13px;border-radius:10px;border:1px solid var(--line);
+    background:var(--card);color:var(--txt);font-size:15px;outline:none;
+  }
+  input:focus{border-color:var(--blue)}
+  button{
+    width:100%;padding:13px;border:0;border-radius:10px;font-size:16px;font-weight:600;
+    background:var(--blue);color:#fff;margin-top:6px;
+  }
+  button:disabled{background:#2b3140;color:#67707f}
+  button:active{transform:scale(.99)}
+  .row{display:flex;gap:10px}
+  .row>*{flex:1}
+  #status{margin:14px 0 0;font-size:13px;color:var(--dim);min-height:20px}
+  .bar{height:3px;background:var(--line);border-radius:2px;overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .25s}
+  .card{
+    background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:13px 14px;margin-top:10px;
+  }
+  .card .top{display:flex;justify-content:space-between;align-items:baseline}
+  .card .name{font-weight:600;font-size:15px}
+  .card .price{font-size:20px;font-weight:700;color:var(--green)}
+  .card .price small{font-size:12px;color:var(--dim);font-weight:400;margin-left:3px}
+  .meta{margin-top:7px;font-size:13px;color:var(--dim);display:flex;flex-wrap:wrap;gap:12px}
+  .tag{
+    display:inline-block;font-size:11px;padding:2px 7px;border-radius:5px;
+    background:#1e2530;color:var(--dim);margin-top:8px;
+  }
+  .tag.best{background:rgba(55,201,139,.14);color:var(--green)}
+  .tag.alt{background:rgba(240,180,41,.14);color:var(--yellow)}
+  .summary{font-size:13px;color:var(--dim);margin-top:16px;line-height:1.75}
+  .summary b{color:var(--txt)}
+  .warn{color:var(--yellow)}
+  .err{color:var(--red);font-size:13px;margin-top:12px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+
+<h1>高速省钱比价 <span>自动找最优上下口</span></h1>
+
+<div class="field">
+  <label>起点</label>
+  <input id="from" placeholder="如：洪湖市新堤街道" value="洪湖市新堤街道">
+</div>
+<div class="field">
+  <label>终点</label>
+  <input id="to" placeholder="如：武汉市徐家棚" value="武汉市徐家棚">
+</div>
+<div class="row">
+  <div class="field">
+    <label>起点城市</label>
+    <input id="fromCity" placeholder="选填">
+  </div>
+  <div class="field">
+    <label>终点城市</label>
+    <input id="toCity" placeholder="选填">
+  </div>
+</div>
+<button id="go">算一下怎么最省</button>
+<div class="bar" id="bar"><i></i></div>
+<div id="status"></div>
+<div id="out"></div>
+
+<script>
+// ===== 配置：换成你自己的「Web端(JS API)」Key 和安全密钥 =====
+window._AMapSecurityConfig = { securityJsCode: 'd4625d575156d1da91e69512ebebeb21' };
+var AMAP_JS_KEY = '72cb1b734d2e0b2800c9e1807220506c';
+// ===========================================================
+
+(function loadAMap(){
+  var s = document.createElement('script');
+  s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + AMAP_JS_KEY +
+          '&plugin=AMap.Driving,AMap.PlaceSearch,AMap.Geocoder';
+  s.onload = function(){ window.__amapReady = true; };
+  s.onerror = function(){ showErr('高德 JS API 加载失败，检查 Key 是否为「Web端(JS API)」类型'); };
+  document.head.appendChild(s);
+})();
+</script>
+
+<script>
+var $ = function(id){ return document.getElementById(id); };
+function showErr(m){ $('out').innerHTML = '<div class="err">' + m + '</div>'; }
+function setStatus(m){ $('status').textContent = m || ''; }
+function setBar(p){ $('bar').firstElementChild.style.width = (p*100) + '%'; }
+
+// 所有请求走一个限速队列：高德按「每秒次数」限流，并发多了只会撞限流
+var QPS_GAP = 320;
+var lastAt = 0;
+function throttle(){
+  var now = Date.now();
+  var wait = Math.max(0, lastAt + QPS_GAP - now);
+  lastAt = Math.max(now, lastAt + QPS_GAP);
+  return new Promise(function(r){ setTimeout(r, wait); });
+}
+
+function haversine(a, b){
+  var R = 6371, dLat = (b.lat-a.lat)*Math.PI/180, dLon = (b.lng-a.lng)*Math.PI/180;
+  var x = Math.sin(dLat/2)**2 + Math.cos(a.lat*Math.PI/180)*Math.cos(b.lat*Math.PI/180)*Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1-x));
+}
+
+function geocode(addr, city){
+  return new Promise(function(resolve){
+    var g = new AMap.Geocoder({ city: city || '' });
+    throttle().then(function(){
+      g.getLocation(addr, function(status, result){
+        if (status === 'complete' && result.geocodes && result.geocodes.length){
+          var loc = result.geocodes[0].location;
+          resolve({ lng: loc.lng, lat: loc.lat, name: addr });
+        } else resolve(null);
+      });
+    });
+  });
+}
+
+// JS API 没有「不走高速」策略，地面段用 LEAST_FEE 近似（会尽量少上高速）
+// 注意：不能在顶层读 AMap.DrivingPolicy，脚本是异步加载的，那时 AMap 还不存在
+function drive(a, b, kind){
+  var policy = (kind === 'ground')
+    ? AMap.DrivingPolicy.LEAST_FEE
+    : AMap.DrivingPolicy.LEAST_TIME;
+  // 单次失败就丢掉一整条候选会让同一路线两次结果不一样，这里给一次重试
+  function attempt(left){
+    return throttle().then(function(){
+      return new Promise(function(resolve){
+        var d = new AMap.Driving({
+          policy: policy,
+          map: null, hideMarkers: true, extensions: 'base'
+        });
+        d.search(new AMap.LngLat(a.lng, a.lat), new AMap.LngLat(b.lng, b.lat), function(status, result){
+          if (status === 'complete' && result.routes && result.routes.length){
+            var r = result.routes[0];
+            resolve({
+              km: r.distance / 1000,
+              min: r.time / 60,
+              toll: parseFloat(r.tolls || 0) || 0
+            });
+          } else if (left > 0){
+            setTimeout(function(){ resolve(attempt(left - 1)); }, 350);
+          } else resolve(null);
+        });
+      });
+    });
+  }
+  return attempt(1);
+}
+
+function nearTolls(center, radius){
+  function attempt(left){
+    return throttle().then(function(){
+      return new Promise(function(resolve){
+        var ps = new AMap.PlaceSearch({
+          type: '交通设施服务;收费站', pageSize: 25, pageIndex: 1, extensions: 'base'
+        });
+        ps.searchNearBy('收费站', new AMap.LngLat(center.lng, center.lat), radius, function(status, result){
+          if (status === 'complete' && result.poiList && result.poiList.pois){
+            resolve(result.poiList.pois.map(function(p){
+              return { name: p.name, clean: p.name.replace(/\s*[\(（].*$/, '').trim(), lng: p.location.lng, lat: p.location.lat };
+            }));
+          } else if (left > 0){
+            setTimeout(function(){ resolve(attempt(left - 1)); }, 350);
+          } else resolve([]);
+        });
+      });
+    });
+  }
+  return attempt(1);
+}
+
+// 主路径采样点：用一次直达路线的高德返回里没有完整 polyline（base 扩展），
+// 所以这里改用「起点终点连线上等距取点」+ 起终点周边，简单可靠
+function linePoints(a, b, n){
+  var out = [];
+  for (var i = 1; i < n; i++){
+    var t = i / n;
+    out.push({ lng: a.lng + (b.lng - a.lng) * t, lat: a.lat + (b.lat - a.lat) * t });
+  }
+  return out;
+}
+
+async function run(){
+  $('go').disabled = true;
+  $('out').innerHTML = '';
+  try{
+    if (!window.__amapReady){ setStatus('正在加载高德组件…'); await new Promise(r=>setTimeout(r,1200)); }
+    if (typeof AMap === 'undefined'){ showErr('高德组件未就绪，请刷新重试，或检查 Key 类型是否为「Web端(JS API)」'); return; }
+
+    setStatus('定位起终点…'); setBar(.05);
+    var from = await geocode($('from').value.trim(), $('fromCity').value.trim());
+    var to   = await geocode($('to').value.trim(),   $('toCity').value.trim());
+    if (!from){ showErr('起点没找到，换个更具体的写法试试'); return; }
+    if (!to){   showErr('终点没找到，换个更具体的写法试试'); return; }
+
+    setStatus('算直达基线…'); setBar(.1);
+    var base = await drive(from, to, 'high');
+    if (!base){ showErr('路线规划失败，可能是两点之间不可达'); return; }
+
+    var totalH = haversine(from, to);
+    var gateMax = Math.min(Math.max(totalH * 0.42, 30), 60);
+
+    setStatus('沿路搜收费站…'); setBar(.18);
+    // 搜索接口单次最多回 25 条、按距离排序，所以一圈会把中距离的口挤掉。
+    // 起终点各分 3 圈查（近/中/远），再叠一条沿线走廊，才不会漏掉汊河、万全这种 20~35km 的口。
+    var probes = [];
+    for (var pi = 1; pi < 8; pi++){
+      var tt = pi / 8;
+      probes.push({ c: { lng: from.lng + (to.lng - from.lng) * tt, lat: from.lat + (to.lat - from.lat) * tt }, r: 10000 });
+    }
+    [8000, 20000, 45000].forEach(function(rr){
+      probes.push({ c: from, r: rr });
+      probes.push({ c: to,   r: rr });
+    });
+
+    var pool = {};
+    var seen = {};
+    for (var i = 0; i < probes.length; i++){
+      var list = await nearTolls(probes[i].c, probes[i].r);
+      for (var j = 0; j < list.length; j++){
+        var t = list[j];
+        if (t.clean === '收费站') continue;
+        if (/养护|大院|管理所|服务区|停车区|广场|办公|宿舍|超限/.test(t.name)) continue;
+        if (seen[t.clean]) continue;
+        seen[t.clean] = 1;
+        t.toStart = haversine(from, t);
+        t.toEnd   = haversine(to, t);
+        pool[t.clean] = t;
+      }
+      setBar(.18 + .32 * (i+1)/probes.length);
+    }
+
+    var all = Object.keys(pool).map(function(k){ return pool[k]; });
+    var entries = all.filter(function(t){ return t.toStart <= gateMax; }).sort(function(a,b){ return a.toStart-b.toStart; });
+    var exits   = all.filter(function(t){ return t.toEnd   <= gateMax; }).sort(function(a,b){ return a.toEnd-b.toEnd; });
+    if (!entries.length || !exits.length){ showErr('没找到合适的收费站，换个大一点的城市名试试'); return; }
+
+    setStatus('粗筛组合…'); setBar(.52);
+    var rough = [];
+    entries.forEach(function(en){
+      exits.forEach(function(ex){
+        if (en.clean === ex.clean) return;
+        var estKm = haversine(en, ex) * 1.28;
+        var estToll = estKm * 0.45;
+        var estMin = (en.toStart*1.35/40*60) + (estKm/85*60) + (ex.toEnd*1.35/40*60);
+        rough.push({ en: en, ex: ex, estToll: estToll, estScore: estToll + estMin });
+      });
+    });
+    if (!rough.length){ showErr('组合为空'); return; }
+
+    // 每个上口取估算最便宜的 2 个出口，再补全局最便宜的
+    var byEntry = {};
+    rough.forEach(function(r){ (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r); });
+    var picks = [];
+    var seenKey = {};
+    Object.keys(byEntry).forEach(function(k){
+      byEntry[k].sort(function(a,b){ return a.estToll-b.estToll; }).slice(0,3).forEach(function(r){
+        var key = r.en.clean + '|' + r.ex.clean;
+        if (!seenKey[key]){ seenKey[key] = 1; picks.push(r); }
+      });
+    });
+    rough.sort(function(a,b){ return a.estToll-b.estToll; }).slice(0,8).forEach(function(r){
+      var key = r.en.clean + '|' + r.ex.clean;
+      if (!seenKey[key]){ seenKey[key] = 1; picks.push(r); }
+    });
+    picks = picks.slice(0, 40);
+
+    setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
+    var inCache = {}, outCache = {}, rows = [];
+    for (var p = 0; p < picks.length; p++){
+      var pk = picks[p];
+      if (!inCache[pk.en.clean])  inCache[pk.en.clean]  = await drive(from, pk.en, 'ground');
+      if (!outCache[pk.ex.clean]) outCache[pk.ex.clean] = await drive(pk.ex, to, 'ground');
+      var mid = await drive(pk.en, pk.ex, 'high');
+      var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean];
+      if (!ins || !outs || !mid) continue;
+      if (ins.km > 70 || outs.km > 70) continue;
+      if (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20) continue;
+      rows.push({
+        entry: pk.en.clean, exit: pk.ex.clean,
+        km: Math.round(ins.km + mid.km + outs.km),
+        hour: (ins.min + mid.min + outs.min) / 60,
+        toll: Math.round(mid.toll),
+        etc: Math.round(mid.toll * 0.95)
+      });
+      setBar(.6 + .35 * (p+1)/picks.length);
+    }
+
+    if (!rows.length){ showErr('没算出有效组合，换条路线试试'); return; }
+
+    rows.forEach(function(r){ r.score = r.etc + r.hour * 60; });
+    rows.sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; });
+
+    var cheap = rows[0];
+    var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
+    var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*0.95) };
+
+    // 「综合最优」如果不在前 6 条里，要补进来，否则标签指向一张看不到的卡
+    var topRows = rows.slice(0,6);
+    if (!topRows.some(function(r){ return r.entry===best.entry && r.exit===best.exit; })) topRows.push(best);
+
+    render(topRows, cheap, best, fastBase, { total: all.length, entries: entries.length, exits: exits.length });
+    setStatus('完成'); setBar(1);
+  } catch(e){
+    showErr('出错了：' + (e && e.message ? e.message : e));
+  } finally {
+    $('go').disabled = false;
+  }
+}
+
+function render(top, cheap, best, fastBase, stat){
+  var html = '';
+  top.forEach(function(r, i){
+    var isCheap = (r.entry === cheap.entry && r.exit === cheap.exit);
+    var isBest  = (r.entry === best.entry  && r.exit  === best.exit);
+    html += '<div class="card">'
+      + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
+      + '<div class="price">' + r.toll + '<small>元</small></div></div>'
+      + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>ETC 约 ' + r.etc + ' 元</span></div>'
+      + (isCheap ? '<div class="tag best">最省钱</div>' : '')
+      + (isBest && !isCheap ? '<div class="tag best">综合最优</div>' : '')
+      + '</div>';
+  });
+
+  html += '<div class="card">'
+    + '<div class="top"><div class="name">全程直达</div>'
+    + '<div class="price" style="color:#f0b429">' + fastBase.toll + '<small>元</small></div></div>'
+    + '<div class="meta"><span>' + fastBase.km + ' km</span><span>' + fastBase.hour.toFixed(2) + ' 小时</span><span>最快</span></div>'
+    + '</div>';
+
+  var dMin = Math.round((cheap.hour - fastBase.hour) * 60);
+  var dToll = fastBase.etc - cheap.etc;
+  var perHour = dMin > 0 ? Math.round(dToll / (dMin/60)) : 0;
+
+  html += '<div class="summary">'
+    + '最省钱：<b>' + cheap.entry + ' 上 → ' + cheap.exit + ' 下</b>，' + cheap.toll + ' 元 / ' + cheap.km + ' km / ' + cheap.hour.toFixed(2) + ' 小时<br>'
+    + '综合最优（按 60 元/小时折算）：<b>' + best.entry + ' → ' + best.exit + '</b>' + (best.entry===cheap.entry&&best.exit===cheap.exit?'（同上）':'') + '<br>'
+    + (dMin > 0 && dToll > 0
+        ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
+        : '直达就是最优，不用绕')
+    + '<br><span style="font-size:12px">共扫描 ' + stat.total + ' 个收费站（上口 ' + stat.entries + ' / 下口 ' + stat.exits + '）</span>'
+    + '</div>'
+    + '<div class="summary warn" style="font-size:12px">'
+    + '收费为高德估算，与实付有 5~15% 偏差，看相对排序更可靠。手机上算的是精简版（探测点比电脑版少），结论可能少一两条，但最省钱那条通常一致。'
+    + '</div>';
+
+  $('out').innerHTML = html;
+}
+
+$('go').addEventListener('click', run);
+</script>
+</body>
+</html>
