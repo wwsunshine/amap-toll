@@ -110,6 +110,7 @@
 <button id="go">算一下怎么最省</button>
 <div class="bar" id="bar"><i></i></div>
 <div id="status"></div>
+<div id="dbg" style="display:none"></div>
 <div id="out"></div>
 
 <script>
@@ -433,10 +434,11 @@ async function run(){
         probes.push({ c: { lng: from.lng + (to.lng - from.lng) * tt, lat: from.lat + (to.lat - from.lat) * tt }, r: 10000 });
       }
     }
-    // 起终点再补两圈，覆盖刚好贴着城区的口
-    [10000, 30000, 45000].forEach(function(rr){
+    // 起终点各按 8/18/30/45/60km 五圈查：单圈只回 25 条且按距离排序，
+    // 大圈会把 30km 外的口整片挤掉，分圈才能把远近都覆盖到
+    [8000, 18000, 30000, 45000, 60000].forEach(function(rr){
       probes.push({ c: from, r: rr });
-      probes.push({ c: to,   r: rr });
+      probes.push({ c: to,   rr });
     });
 
     var pool = {};
@@ -498,6 +500,14 @@ async function run(){
       exits: exits.map(function(e){ return e.clean + '(' + Math.round(e.toEnd) + ')'; }),
       picks: picks.map(function(p){ return p.en.clean + '->' + p.ex.clean; })
     }));
+    var dbgEl = $('dbg');
+    if (dbgEl) dbgEl.textContent = JSON.stringify({
+      gateMax: Math.round(gateMax),
+      pool: all.length,
+      entries: entries.map(function(e){ return e.clean + '(' + Math.round(e.toStart) + ')'; }),
+      exits: exits.map(function(e){ return e.clean + '(' + Math.round(e.toEnd) + ')'; }),
+      picks: picks.map(function(p){ return p.en.clean + '->' + p.ex.clean; })
+    });
 
     setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
     var inCache = {}, outCache = {}, rows = [];
