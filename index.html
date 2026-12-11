@@ -542,8 +542,18 @@ async function run(){
     var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
     var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*0.95) };
 
-    // 「综合最优」如果不在前 6 条里，要补进来，否则标签指向一张看不到的卡
-    var topRows = rows.slice(0,6);
+    var dbgEl2 = $('dbg');
+    if (dbgEl2) dbgEl2.textContent = JSON.stringify({
+      gateMax: Math.round(gateMax),
+      pool: all.length,
+      entries: entries.map(function(e){ return e.clean + '(' + Math.round(e.toStart) + ')'; }),
+      exits: exits.map(function(e){ return e.clean + '(' + Math.round(e.toEnd) + ')'; }),
+      picks: picks.length,
+      rows: rows.map(function(r){ return r.entry + '->' + r.exit + ' ' + r.toll + 'y ' + r.km + 'k ' + r.hour.toFixed(2) + 'h'; })
+    });
+
+    // 「综合最优」如果不在展示条数内，要补进来，否则标签指向一张看不到的卡
+    var topRows = rows.slice(0,10);
     if (!topRows.some(function(r){ return r.entry===best.entry && r.exit===best.exit; })) topRows.push(best);
 
     render(topRows, cheap, best, fastBase, { total: all.length, entries: entries.length, exits: exits.length });
