@@ -495,14 +495,26 @@ async function run(){
       (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r);
       (byExit[r.ex.clean]  = byExit[r.ex.clean]  || []).push(r);
     });
-    // 名额分配改成「各上口轮询」：第 1 轮每个上口给 1 个名额，第 2 轮再给 1 个……
-    // 这样每个上口都能覆盖到自己的第 1、2、3… 名出口，
-    // 不会出现某个上口独占名额、而江陵北这种「高速段短、地面段长」的口一个都进不来。
+    // 名额分配改成「各上口轮询」，且每个上口的队列按两条标准交错：
+    // 最省钱（高速段估算费）第 1 名、综合分第 1 名、最省钱第 2 名、综合分第 2 名……
+    // 只按综合分会系统性砍掉远口：江陵北离终点 30km，地面段时间把它压到第 7 名；
+    // 而它高速段只有 90km，实际是最省的一条。
     var queues = {};
-    Object.keys(byEntry).forEach(function(k){ queues[k] = byEntry[k].slice().sort(byScore); });
+    Object.keys(byEntry).forEach(function(k){
+      var arr = byEntry[k];
+      var byS = arr.slice().sort(byScore);
+      var byT = arr.slice().sort(byToll);
+      var merged = [], gotEx = {};
+      for (var i = 0; i < 10; i++){
+        [byT[i], byS[i]].forEach(function(r){
+          if (r && !gotEx[r.ex.clean]){ gotEx[r.ex.clean] = 1; merged.push(r); }
+        });
+      }
+      queues[k] = merged;
+    });
     var qKeys = Object.keys(queues), qRound = 0;
-    while (picks.length < 48 && qRound < 12){
-      for (var qi = 0; qi < qKeys.length && picks.length < 48; qi++){
+    while (picks.length < 44 && qRound < 12){
+      for (var qi = 0; qi < qKeys.length && picks.length < 44; qi++){
         var qq = queues[qKeys[qi]];
         if (qq[qRound]) addPick(qq[qRound]);
       }
