@@ -40,6 +40,18 @@
   }
   button.ghost:active{color:var(--txt);border-color:var(--blue)}
   button.ghost:disabled{color:#4a5160}
+  .wrap{position:relative;flex:1;min-width:0}
+  .wrap input{width:100%}
+  .tips{
+    position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;
+    background:var(--card);border:1px solid var(--line);border-radius:10px;
+    overflow:hidden;display:none;box-shadow:0 10px 26px rgba(0,0,0,.5);
+  }
+  .tips.on{display:block}
+  .tips .tip{padding:10px 12px;font-size:14px;border-bottom:1px solid var(--line);color:var(--txt)}
+  .tips .tip:last-child{border-bottom:0}
+  .tips .tip:active{background:#1e2530}
+  .tips .tip span{display:block;font-size:11px;color:var(--dim);margin-top:2px}
   #status{margin:14px 0 0;font-size:13px;color:var(--dim);min-height:20px}
   .bar{height:3px;background:var(--line);border-radius:2px;overflow:hidden;margin-top:8px}
   .bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .25s}
@@ -71,13 +83,19 @@
 <div class="field">
   <label>起点</label>
   <div class="locrow">
-    <input id="from" placeholder="如：洪湖市新堤街道" value="洪湖市新堤街道">
+    <div class="wrap">
+      <input id="from" placeholder="如：洪湖市新堤街道" value="洪湖市新堤街道" autocomplete="off">
+      <div class="tips" id="fromTips"></div>
+    </div>
     <button id="loc" class="ghost" type="button">我的位置</button>
   </div>
 </div>
 <div class="field">
   <label>终点</label>
-  <input id="to" placeholder="如：武汉市徐家棚" value="武汉市徐家棚">
+  <div class="wrap">
+    <input id="to" placeholder="如：武汉市徐家棚" value="武汉市徐家棚" autocomplete="off">
+    <div class="tips" id="toTips"></div>
+  </div>
 </div>
 <div class="row">
   <div class="field">
@@ -103,8 +121,11 @@ var AMAP_JS_KEY = '72cb1b734d2e0b2800c9e1807220506c';
 (function loadAMap(){
   var s = document.createElement('script');
   s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + AMAP_JS_KEY +
-          '&plugin=AMap.Driving,AMap.PlaceSearch,AMap.Geocoder';
-  s.onload = function(){ window.__amapReady = true; };
+          '&plugin=AMap.Driving,AMap.PlaceSearch,AMap.Geocoder,AMap.AutoComplete';
+  s.onload = function(){
+    window.__amapReady = true;
+    if (window.initAutoComplete) window.initAutoComplete();
+  };
   s.onerror = function(){ showErr('高德 JS API 加载失败，检查 Key 是否为「Web端(JS API)」类型'); };
   document.head.appendChild(s);
 })();
@@ -177,8 +198,63 @@ function wgs84ToGcj02(lng, lat){
   return { lng: lng + dLng, lat: lat + dLat };
 }
 
-// 定位到的坐标存这里：起点框内容没被改过就直接用，省一次地理编码，也更准
-var myLoc = null;
+// 选中的地点坐标存这里：输入框内容没被改过就直接用，省一次地理编码，也更准
+var picked = { from: null, to: null };
+var tipStore = { from: [], to: [] };
+
+// ===== 输入联想：最多给 5 条 =====
+function bindTips(inputId, tipsId){
+  var input = $(inputId), box = $(tipsId);
+  if (!input || !box) return;
+  var ac = new AMap.AutoComplete({ city: '', citylimit: false });
+  var timer = null, seq = 0;
+
+  function hide(){ box.classList.remove('on'); box.innerHTML = ''; }
+
+  input.addEventListener('input', function(){
+    var kw = input.value.trim();
+    clearTimeout(timer);
+    if (kw.length < 2){ hide(); return; }
+    timer = setTimeout(function(){
+      var my = ++seq;
+      throttle().then(function(){
+        ac.search(kw, function(status, result){
+          if (my !== seq) return;                     // 输入已经变了，丢掉这次结果
+          var tips = (status === 'complete' && result.tips) ? result.tips : [];
+          tips = tips.filter(function(t){ return t && t.name && t.location; }).slice(0, 5);
+          if (!tips.length){ hide(); return; }
+          tipStore[inputId] = tips;
+          box.innerHTML = tips.map(function(t, i){
+            return '<div class="tip" data-i="' + i + '">' + t.name
+                 + '<span>' + (t.district || '') + '</span></div>';
+          }).join('');
+          box.classList.add('on');
+        });
+      });
+    }, 280);
+  });
+
+  box.addEventListener('click', function(e){
+    var el = e.target.closest('.tip');
+    if (!el) return;
+    var t = (tipStore[inputId] || [])[+el.getAttribute('data-i')];
+    if (!t) return;
+    input.value = t.name;
+    picked[inputId] = { lng: t.location.lng, lat: t.location.lat, name: t.name };
+    hide();
+    setStatus('已选：' + t.name + (t.district ? '（' + t.district + '）' : '') + '，可直接点下面按钮');
+  });
+
+  input.addEventListener('blur', function(){ setTimeout(hide, 200); });
+}
+
+function initAutoComplete(){
+  if (typeof AMap === 'undefined' || !AMap.AutoComplete) return;
+  if (window.__acBound) return;
+  window.__acBound = true;
+  bindTips('from', 'fromTips');
+  bindTips('to', 'toTips');
+}
 
 function locateMe(){
   var btn = $('loc');
@@ -199,8 +275,7 @@ function locateMe(){
       }
       if (!name) name = g.lng.toFixed(5) + ',' + g.lat.toFixed(5);
       $('from').value = name;
-      if (!myLoc) myLoc = {};
-      myLoc.lng = g.lng; myLoc.lat = g.lat; myLoc.name = name;
+      picked.from = { lng: g.lng, lat: g.lat, name: name };
       setStatus('已定位：' + name + '，直接点下面按钮算');
       btn.disabled = false; btn.textContent = '我的位置';
     });
@@ -285,11 +360,14 @@ async function run(){
 
     setStatus('定位起终点…'); setBar(.05);
     var fromAddr = $('from').value.trim();
-    // 用「我的位置」得到的坐标就直接用，既省一次编码也更准
-    var from = (myLoc && fromAddr === myLoc.name)
-      ? { lng: myLoc.lng, lat: myLoc.lat, name: fromAddr }
+    var toAddr   = $('to').value.trim();
+    // 联想选中或定位得到的坐标直接复用，既省一次编码也更准
+    var from = (picked.from && fromAddr === picked.from.name)
+      ? { lng: picked.from.lng, lat: picked.from.lat, name: fromAddr }
       : await geocode(fromAddr, $('fromCity').value.trim());
-    var to   = await geocode($('to').value.trim(),   $('toCity').value.trim());
+    var to   = (picked.to && toAddr === picked.to.name)
+      ? { lng: picked.to.lng, lat: picked.to.lat, name: toAddr }
+      : await geocode(toAddr, $('toCity').value.trim());
     if (!from){ showErr('起点没找到，换个更具体的写法试试'); return; }
     if (!to){   showErr('终点没找到，换个更具体的写法试试'); return; }
 
@@ -449,6 +527,8 @@ function render(top, cheap, best, fastBase, stat){
 
 $('go').addEventListener('click', run);
 $('loc').addEventListener('click', locateMe);
+// 脚本可能在高德加载完之后才执行，这里补一次，避免联想没绑上
+if (window.__amapReady) initAutoComplete();
 </script>
 </body>
 </html>
