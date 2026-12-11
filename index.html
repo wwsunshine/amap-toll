@@ -74,6 +74,12 @@
   .summary b{color:var(--txt)}
   .warn{color:var(--yellow)}
   .err{color:var(--red);font-size:13px;margin-top:12px;white-space:pre-wrap}
+  .sortbar{display:flex;gap:8px;margin-top:14px}
+  .sortbar .sort{
+    flex:1;margin:0;padding:7px 0;font-size:13px;font-weight:500;
+    background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:9px;
+  }
+  .sortbar .sort.on{background:rgba(55,201,139,.14);color:var(--green);border-color:rgba(55,201,139,.4)}
 </style>
 </head>
 <body>
@@ -608,11 +614,12 @@ async function run(){
       rows: rows.map(function(r){ return r.entry + '->' + r.exit + ' ' + r.toll + 'y ' + r.km + 'k ' + r.hour.toFixed(2) + 'h'; })
     });
 
-    // 「综合最优」如果不在展示条数内，要补进来，否则标签指向一张看不到的卡
-    var topRows = rows.slice(0,10);
-    if (!topRows.some(function(r){ return r.entry===best.entry && r.exit===best.exit; })) topRows.push(best);
-
-    render(topRows, cheap, best, fastBase, free, freeWins, payHour, { total: all.length, entries: entries.length, exits: exits.length });
+    // 结果先存进视图模型，排序切换只重排内存，不再跑接口
+    lastView = { rows: rows, cheap: cheap, best: best, fastBase: fastBase,
+                 free: free, freeWins: freeWins, payHour: payHour,
+                 stat: { total: all.length, entries: entries.length, exits: exits.length } };
+    sortMode = 'default';
+    renderView();
     setStatus('完成'); setBar(1);
   } catch(e){
     showErr('出错了：' + (e && e.message ? e.message : e));
@@ -636,64 +643,121 @@ function renderSameSpot(base, straightKm){
   $('out').innerHTML = html;
 }
 
-function render(top, cheap, best, fastBase, free, freeWins, payHour, stat){
-  var html = '';
-  top.forEach(function(r, i){
-    var isCheap = (r.entry === cheap.entry && r.exit === cheap.exit);
-    var isBest  = (r.entry === best.entry  && r.exit  === best.exit);
-    html += '<div class="card">'
-      + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
-      + '<div class="price">' + r.toll + '<small>元</small></div></div>'
-      + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>ETC 约 ' + r.etc + ' 元</span></div>'
-      + (isCheap ? '<div class="tag best">' + (freeWins ? '收费最省' : '最省钱') + '</div>' : '')
-      + (isBest && !isCheap && !freeWins ? '<div class="tag best">综合最优</div>' : '')
-      + '</div>';
+var lastView = null, sortMode = 'default';
+
+// 免费路线和直达都包装成「参照卡」，三种排序下都参与排队
+function refRows(){
+  var v = lastView;
+  var freeRow = v.free ? { kind:'free', name:'全程不走高速',
+    toll: v.free.toll, etc: v.free.toll, km: Math.round(v.free.km), hour: v.free.min/60,
+    tag: v.freeWins ? '推荐' : '', note: v.free.toll === 0 ? '免费通行' : '免不了费', color: '#2ea44f' } : null;
+  var baseRow = { kind:'base', name:'全程直达',
+    toll: v.fastBase.toll, etc: v.fastBase.etc, km: v.fastBase.km, hour: v.fastBase.hour,
+    tag: '最快', note: '高速优先', color: '#f0b429' };
+  return { freeRow: freeRow, baseRow: baseRow };
+}
+
+function payCard(r){
+  var v = lastView;
+  var isCheap = (r.entry === v.cheap.entry && r.exit === v.cheap.exit);
+  var isBest  = (r.entry === v.best.entry  && r.exit  === v.best.exit);
+  var tag = '';
+  if (isCheap) tag += '<div class="tag best">' + (v.freeWins ? '收费最省' : '最省钱') + '</div>';
+  if (isBest && !isCheap && !v.freeWins) tag += '<div class="tag best">综合最优</div>';
+  return '<div class="card">'
+    + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
+    + '<div class="price">' + r.toll + '<small>元</small></div></div>'
+    + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>ETC 约 ' + r.etc + ' 元</span></div>'
+    + tag
+    + '</div>';
+}
+
+function refCard(r, tagClass){
+  return '<div class="card">'
+    + '<div class="top"><div class="name">' + r.name + '</div>'
+    + '<div class="price" style="color:' + r.color + '">' + r.toll + '<small>元</small></div></div>'
+    + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>' + r.note + '</span></div>'
+    + (r.tag ? '<div class="tag ' + (tagClass || 'best') + '">' + r.tag + '</div>' : '')
+    + '</div>';
+}
+
+// 三种排序：
+// default 维持原来的推荐口径（收费按 ETC 费用升序前 10 + 补综合最优，免费按结论插位，直达垫底）
+// fee     所有卡片（含免费、直达）按费用升序
+// time    所有卡片（含免费、直达）按耗时升序
+function buildOrder(){
+  var v = lastView, objs = refRows();
+  var pay = v.rows.slice();
+  var order = [];
+  if (sortMode === 'default'){
+    pay.sort(function(a,b){ return a.etc - b.etc || a.hour - b.hour; });
+    var top = pay.slice(0,10);
+    if (!top.some(function(r){ return r.entry===v.best.entry && r.exit===v.best.exit; })) top.push(v.best);
+    order = top.slice();
+    if (objs.freeRow && v.freeWins) order.unshift(objs.freeRow);
+    if (objs.freeRow && !v.freeWins) order.push(objs.freeRow);
+    order.push(objs.baseRow);
+  } else {
+    pay.sort(function(a,b){
+      if (sortMode === 'fee') return a.etc - b.etc || a.hour - b.hour;
+      return a.hour - b.hour || a.etc - b.etc;
+    });
+    var items = pay.slice(0, 12);
+    if (objs.freeRow) items.push(objs.freeRow);
+    items.push(objs.baseRow);
+    items.sort(function(a,b){
+      var xa = sortMode === 'fee' ? a.etc : a.hour;
+      var xb = sortMode === 'fee' ? b.etc : b.hour;
+      if (xa !== xb) return xa - xb;
+      return a.hour - b.hour;
+    });
+    order = items;
+  }
+  return order;
+}
+
+function renderView(){
+  if (!lastView) return;
+  var v = lastView;
+  var modes = ['default', 'fee', 'time'];
+  var names = { default:'默认', fee:'按费用', time:'按时间' };
+  var bar = '<div class="sortbar">';
+  modes.forEach(function(m){
+    bar += '<button class="sort' + (sortMode === m ? ' on' : '') + '" data-m="' + m + '">' + names[m] + '</button>';
+  });
+  bar += '</div>';
+
+  var order = buildOrder();
+  var html = bar;
+  order.forEach(function(it){
+    if (it.kind === 'free') html += refCard(it, v.freeWins ? 'best' : 'alt');
+    else if (it.kind === 'base') html += refCard(it, 'alt');
+    else html += payCard(it);
   });
 
-  // 免费路线卡：这是「要不要花钱」的参照线，没有它，用户没法判断值不值
-  var freeCard = '';
-  if (free){
-    freeCard = '<div class="card">'
-      + '<div class="top"><div class="name">全程不走高速</div>'
-      + '<div class="price" style="color:#2ea44f">' + free.toll + '<small>元</small></div></div>'
-      + '<div class="meta"><span>' + Math.round(free.km) + ' km</span><span>' + (free.min/60).toFixed(2) + ' 小时</span>'
-      + '<span>' + (free.toll === 0 ? '免费通行' : '免不了费') + '</span></div>'
-      + (freeWins ? '<div class="tag best">推荐</div>' : '')
-      + '</div>';
-  }
-
-  var baseCard = '<div class="card">'
-    + '<div class="top"><div class="name">全程直达</div>'
-    + '<div class="price" style="color:#f0b429">' + fastBase.toll + '<small>元</small></div></div>'
-    + '<div class="meta"><span>' + fastBase.km + ' km</span><span>' + fastBase.hour.toFixed(2) + ' 小时</span><span>最快</span></div>'
-    + '</div>';
-
-  // 免费赢的时候把它顶到最前面，用户一眼看到该走哪条
-  html = (freeWins ? freeCard : '') + html + (freeWins ? '' : freeCard) + baseCard;
-
-  var dMin = Math.round((cheap.hour - fastBase.hour) * 60);
-  var dToll = fastBase.etc - cheap.etc;
+  var dMin = Math.round((v.cheap.hour - v.fastBase.hour) * 60);
+  var dToll = v.fastBase.etc - v.cheap.etc;
   var perHour = dMin > 0 ? Math.round(dToll / (dMin/60)) : 0;
-  var fDiffMin = free ? Math.round(free.min - cheap.hour * 60) : 0;
+  var fDiffMin = v.free ? Math.round(v.free.min - v.cheap.hour * 60) : 0;
 
   var summary;
-  if (freeWins){
-    summary = '建议走 <b>全程不走高速</b>：' + free.toll + ' 元 / ' + Math.round(free.km) + ' km / ' + (free.min/60).toFixed(2) + ' 小时。'
-      + '收费方案里最省的是 <b>' + cheap.entry + ' → ' + cheap.exit + '</b>（' + cheap.toll + ' 元 / ' + cheap.hour.toFixed(2) + ' 小时），'
+  if (v.freeWins){
+    summary = '建议走 <b>全程不走高速</b>：' + v.free.toll + ' 元 / ' + Math.round(v.free.km) + ' km / ' + (v.free.min/60).toFixed(2) + ' 小时。'
+      + '收费方案里最省的是 <b>' + v.cheap.entry + ' → ' + v.cheap.exit + '</b>（' + v.cheap.toll + ' 元 / ' + v.cheap.hour.toFixed(2) + ' 小时），'
       + (fDiffMin <= 0
           ? '花了钱还更慢，没有任何理由上高速。'
-          : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + cheap.etc + ' 元</b>，折合 <b>' + Math.round(payHour) + ' 元/小时</b>，不值。');
+          : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + v.cheap.etc + ' 元</b>，折合 <b>' + Math.round(v.payHour) + ' 元/小时</b>，不值。');
   } else {
-    summary = '最省钱：<b>' + cheap.entry + ' 上 → ' + cheap.exit + ' 下</b>，' + cheap.toll + ' 元 / ' + cheap.km + ' km / ' + cheap.hour.toFixed(2) + ' 小时<br>'
-      + '综合最优（按 60 元/小时折算）：<b>' + best.entry + ' → ' + best.exit + '</b>' + (best.entry===cheap.entry&&best.exit===cheap.exit?'（同上）':'') + '<br>'
+    summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + v.cheap.toll + ' 元 / ' + v.cheap.km + ' km / ' + v.cheap.hour.toFixed(2) + ' 小时<br>'
+      + '综合最优（按 60 元/小时折算）：<b>' + v.best.entry + ' → ' + v.best.exit + '</b>' + (v.best.entry===v.cheap.entry&&v.best.exit===v.cheap.exit?'（同上）':'') + '<br>'
       + (dMin > 0 && dToll > 0
           ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
           : '直达就是最优，不用绕');
-    if (free){
-      summary += '<br>不走高速：' + free.toll + ' 元 / ' + (free.min/60).toFixed(2) + ' 小时'
+    if (v.free){
+      summary += '<br>不走高速：' + v.free.toll + ' 元 / ' + (v.free.min/60).toFixed(2) + ' 小时'
         + (fDiffMin > 0 ? '，比最省方案慢 <b>' + fDiffMin + ' 分钟</b>' : '，比最省方案还快 <b>' + Math.abs(fDiffMin) + ' 分钟</b>');
     }
-    summary += '<br><span style="font-size:12px">共扫描 ' + stat.total + ' 个收费站（上口 ' + stat.entries + ' / 下口 ' + stat.exits + '）</span>';
+    summary += '<br><span style="font-size:12px">共扫描 ' + v.stat.total + ' 个收费站（上口 ' + v.stat.entries + ' / 下口 ' + v.stat.exits + '）</span>';
   }
 
   html += '<div class="summary">' + summary + '</div>'
@@ -702,6 +766,16 @@ function render(top, cheap, best, fastBase, free, freeWins, payHour, stat){
     + '</div>';
 
   $('out').innerHTML = html;
+
+  var btns = document.querySelectorAll('.sort');
+  for (var i = 0; i < btns.length; i++){
+    btns[i].addEventListener('click', function(){
+      var m = this.getAttribute('data-m');
+      if (m === sortMode) return;
+      sortMode = m;
+      renderView();
+    });
+  }
 }
 
 $('go').addEventListener('click', run);
