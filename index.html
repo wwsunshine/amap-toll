@@ -314,7 +314,7 @@ function driveFull(a, b){
       });
     });
   }
-  return attempt(1);
+  return attempt(2);
 }
 
 // 沿轨迹按累计里程等距取点
@@ -358,7 +358,7 @@ function drive(a, b, kind){
       });
     });
   }
-  return attempt(1);
+  return attempt(2);
 }
 
 function nearTolls(center, radius){
@@ -380,7 +380,7 @@ function nearTolls(center, radius){
       });
     });
   }
-  return attempt(1);
+  return attempt(2);
 }
 
 // 主路径采样点：用一次直达路线的高德返回里没有完整 polyline（base 扩展），
@@ -529,16 +529,16 @@ async function run(){
     });
 
     setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
-    var inCache = {}, outCache = {}, rows = [];
+    var inCache = {}, outCache = {}, rows = [], fails = [];
     for (var p = 0; p < picks.length; p++){
       var pk = picks[p];
       if (!inCache[pk.en.clean])  inCache[pk.en.clean]  = await drive(from, pk.en, 'ground');
       if (!outCache[pk.ex.clean]) outCache[pk.ex.clean] = await drive(pk.ex, to, 'ground');
       var mid = await drive(pk.en, pk.ex, 'high');
       var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean];
-      if (!ins || !outs || !mid) continue;
-      if (ins.km > 70 || outs.km > 70) continue;
-      if (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20) continue;
+      if (!ins || !outs || !mid){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' req'); continue; }
+      if (ins.km > 70 || outs.km > 70){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' far'); continue; }
+      if (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
       rows.push({
         entry: pk.en.clean, exit: pk.ex.clean,
         km: Math.round(ins.km + mid.km + outs.km),
@@ -564,7 +564,8 @@ async function run(){
       pool: all.length,
       entries: entries.map(function(e){ return e.clean + '(' + Math.round(e.toStart) + ')'; }),
       exits: exits.map(function(e){ return e.clean + '(' + Math.round(e.toEnd) + ')'; }),
-      picks: picks.length,
+      picks: picks.map(function(p){ return p.en.clean + '>' + p.ex.clean; }),
+      fails: fails,
       rows: rows.map(function(r){ return r.entry + '->' + r.exit + ' ' + r.toll + 'y ' + r.km + 'k ' + r.hour.toFixed(2) + 'h'; })
     });
 
