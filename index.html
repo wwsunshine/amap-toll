@@ -595,7 +595,9 @@ async function run(){
     // （石首路线实测：瞿家湾→汪桥 29 元 2.17h 胜 万全→汪桥 35 元 1.99h，正是这个口径）
     var HOUR_RATE = 30;
 
-    rows.forEach(function(r){ r.score = r.etc + r.hour * HOUR_RATE; });
+    // 得分用精确 ETC 值（toll×0.95）算，不能取整：
+    // 石首线瞿家湾→汪桥 29×0.95=27.55 与万全→汪桥 35×0.95=33.25 只差 0.3 分，取整会翻转结果
+    rows.forEach(function(r){ r.score = r.toll * 0.95 + r.hour * HOUR_RATE; });
     rows.sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; });
 
     var cheap = rows[0];
