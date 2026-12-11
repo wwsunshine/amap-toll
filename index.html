@@ -491,6 +491,14 @@ async function run(){
     rough.sort(byToll).slice(0,10).forEach(addPick);
     picks = picks.slice(0, 40);
 
+    console.log('[AMAP-DBG]', JSON.stringify({
+      gateMax: Math.round(gateMax),
+      pool: all.length,
+      entries: entries.map(function(e){ return e.clean + '(' + Math.round(e.toStart) + ')'; }),
+      exits: exits.map(function(e){ return e.clean + '(' + Math.round(e.toEnd) + ')'; }),
+      picks: picks.map(function(p){ return p.en.clean + '->' + p.ex.clean; })
+    }));
+
     setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
     var inCache = {}, outCache = {}, rows = [];
     for (var p = 0; p < picks.length; p++){
