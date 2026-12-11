@@ -59,6 +59,8 @@
     background:var(--card);border:1px solid var(--line);border-radius:12px;
     padding:13px 14px;margin-top:10px;
   }
+  .card.hl{border-color:rgba(55,201,139,.55)}
+  .why{font-size:12px;color:var(--dim);margin-top:8px;line-height:1.6}
   .card .top{display:flex;justify-content:space-between;align-items:baseline}
   .card .name{font-weight:600;font-size:15px}
   .card .price{font-size:20px;font-weight:700;color:var(--green)}
@@ -586,7 +588,14 @@ async function run(){
 
     if (!rows.length){ showErr('没算出有效组合，换条路线试试'); return; }
 
-    rows.forEach(function(r){ r.score = r.etc + r.hour * 60; });
+    rows.sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; });
+
+    // 时间折算率：综合最优 = 费用 + 时间 × 时薪，取最小者。
+    // 用 30 元/小时而不是 60：9 分钟只值 4.5 元，里程时长相近时自然倾向便宜方案
+    // （石首路线实测：瞿家湾→汪桥 29 元 2.17h 胜 万全→汪桥 35 元 1.99h，正是这个口径）
+    var HOUR_RATE = 30;
+
+    rows.forEach(function(r){ r.score = r.etc + r.hour * HOUR_RATE; });
     rows.sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; });
 
     var cheap = rows[0];
@@ -595,13 +604,13 @@ async function run(){
 
     // 免费路线（不花钱）对比最省收费方案，两个维度都看：
     // ① 免费不比收费慢 → 收费没有任何理由
-    // ② 收费只是略快，但多花的钱折成时薪超过 60 元/小时 → 花钱买不到相称的时间，仍推免费
+    // ② 收费只是略快，但多花的钱折成时薪超过 HOUR_RATE → 花钱买不到相称的时间，仍推免费
     var payHour = Infinity;
     if (free && cheap && cheap.toll > 0 && free.min > cheap.hour * 60){
       payHour = cheap.etc / ((free.min - cheap.hour * 60) / 60);
     }
     var freeWins = !!(free && cheap && cheap.toll > 0 && free.toll === 0 &&
-      (free.min <= cheap.hour * 60 || payHour > 60));
+      (free.min <= cheap.hour * 60 || payHour > HOUR_RATE));
 
     var dbgEl2 = $('dbg');
     if (dbgEl2) dbgEl2.textContent = JSON.stringify({
@@ -616,7 +625,7 @@ async function run(){
 
     // 结果先存进视图模型，排序切换只重排内存，不再跑接口
     lastView = { rows: rows, cheap: cheap, best: best, fastBase: fastBase,
-                 free: free, freeWins: freeWins, payHour: payHour,
+                 free: free, freeWins: freeWins, payHour: payHour, rate: HOUR_RATE,
                  stat: { total: all.length, entries: entries.length, exits: exits.length } };
     sortMode = 'default';
     renderView();
@@ -663,12 +672,19 @@ function payCard(r){
   var isBest  = (r.entry === v.best.entry  && r.exit  === v.best.exit);
   var tag = '';
   if (isCheap) tag += '<div class="tag best">' + (v.freeWins ? '收费最省' : '最省钱') + '</div>';
-  if (isBest && !isCheap && !v.freeWins) tag += '<div class="tag best">综合最优</div>';
-  return '<div class="card">'
+  if (isBest) tag += '<div class="tag best">综合最优</div>';
+  var why = '';
+  if (isBest && !isCheap){
+    var dP = Math.round((r.etc - v.cheap.etc) * 10) / 10;
+    var dM = Math.round((v.cheap.hour - r.hour) * 60);
+    why = '<div class="why">比收费最省多花 ' + dP + ' 元，快 ' + dM + ' 分钟（折合 ' + Math.round(dP / (dM/60)) + ' 元/小时），按 ' + v.rate + ' 元/小时折算下来综合最优。</div>';
+  }
+  return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + '<div class="price">' + r.toll + '<small>元</small></div></div>'
     + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>ETC 约 ' + r.etc + ' 元</span></div>'
     + tag
+    + why
     + '</div>';
 }
 
@@ -682,8 +698,8 @@ function refCard(r, tagClass){
 }
 
 // 三种排序：
-// default 维持原来的推荐口径（收费按 ETC 费用升序前 10 + 补综合最优，免费按结论插位，直达垫底）
-// fee     所有卡片（含免费、直达）按费用升序
+// default 维持推荐口径（综合最优置顶，免费胜时排它后面；其余收费按 ETC 费用升序前 10；直达垫底）
+// km      所有卡片（含免费、直达）按里程升序
 // time    所有卡片（含免费、直达）按耗时升序
 function buildOrder(){
   var v = lastView, objs = refRows();
@@ -692,24 +708,30 @@ function buildOrder(){
   if (sortMode === 'default'){
     pay.sort(function(a,b){ return a.etc - b.etc || a.hour - b.hour; });
     var top = pay.slice(0,10);
-    if (!top.some(function(r){ return r.entry===v.best.entry && r.exit===v.best.exit; })) top.push(v.best);
-    order = top.slice();
-    if (objs.freeRow && v.freeWins) order.unshift(objs.freeRow);
+    var bestIdx = -1;
+    for (var i = 0; i < top.length; i++){
+      if (top[i].entry === v.best.entry && top[i].exit === v.best.exit){ bestIdx = i; break; }
+    }
+    if (bestIdx === -1) top.push(v.best);
+    else top.splice(bestIdx, 1);
+    if (objs.freeRow && v.freeWins) order.push(objs.freeRow);
+    order.push(v.best);
+    order = order.concat(top);
     if (objs.freeRow && !v.freeWins) order.push(objs.freeRow);
     order.push(objs.baseRow);
   } else {
     pay.sort(function(a,b){
-      if (sortMode === 'fee') return a.etc - b.etc || a.hour - b.hour;
+      if (sortMode === 'km') return a.km - b.km || a.etc - b.etc;
       return a.hour - b.hour || a.etc - b.etc;
     });
     var items = pay.slice(0, 12);
     if (objs.freeRow) items.push(objs.freeRow);
     items.push(objs.baseRow);
     items.sort(function(a,b){
-      var xa = sortMode === 'fee' ? a.etc : a.hour;
-      var xb = sortMode === 'fee' ? b.etc : b.hour;
+      var xa = sortMode === 'km' ? a.km : a.hour;
+      var xb = sortMode === 'km' ? b.km : b.hour;
       if (xa !== xb) return xa - xb;
-      return a.hour - b.hour;
+      return a.etc - b.etc;
     });
     order = items;
   }
@@ -719,8 +741,8 @@ function buildOrder(){
 function renderView(){
   if (!lastView) return;
   var v = lastView;
-  var modes = ['default', 'fee', 'time'];
-  var names = { default:'默认', fee:'按费用', time:'按时间' };
+  var modes = ['default', 'km', 'time'];
+  var names = { default:'默认', km:'按里程', time:'按时间' };
   var bar = '<div class="sortbar">';
   modes.forEach(function(m){
     bar += '<button class="sort' + (sortMode === m ? ' on' : '') + '" data-m="' + m + '">' + names[m] + '</button>';
@@ -749,7 +771,7 @@ function renderView(){
           : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + v.cheap.etc + ' 元</b>，折合 <b>' + Math.round(v.payHour) + ' 元/小时</b>，不值。');
   } else {
     summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + v.cheap.toll + ' 元 / ' + v.cheap.km + ' km / ' + v.cheap.hour.toFixed(2) + ' 小时<br>'
-      + '综合最优（按 60 元/小时折算）：<b>' + v.best.entry + ' → ' + v.best.exit + '</b>' + (v.best.entry===v.cheap.entry&&v.best.exit===v.cheap.exit?'（同上）':'') + '<br>'
+      + '综合最优（费用 + 时间 × ' + v.rate + ' 元/小时 折算）：<b>' + v.best.entry + ' → ' + v.best.exit + '</b>' + (v.best.entry===v.cheap.entry&&v.best.exit===v.cheap.exit?'（同上）':'') + '<br>'
       + (dMin > 0 && dToll > 0
           ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
           : '直达就是最优，不用绕');
