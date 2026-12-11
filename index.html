@@ -215,6 +215,9 @@ function bindTips(inputId, tipsId){
     var kw = input.value.trim();
     clearTimeout(timer);
     if (kw.length < 2){ hide(); return; }
+    // 城市框填了就锁定该城市，避免"洪湖"联出深圳、天津的同名地点
+    var cityInput = $(inputId + 'City');
+    if (cityInput && ac.setCity) ac.setCity(cityInput.value.trim());
     timer = setTimeout(function(){
       var my = ++seq;
       throttle().then(function(){
