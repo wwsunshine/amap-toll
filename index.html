@@ -32,6 +32,14 @@
   button:active{transform:scale(.99)}
   .row{display:flex;gap:10px}
   .row>*{flex:1}
+  .locrow{display:flex;gap:8px;align-items:stretch}
+  .locrow input{flex:1;min-width:0}
+  button.ghost{
+    width:auto;flex:0 0 auto;margin:0;padding:0 13px;font-size:13px;font-weight:500;
+    background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:10px;
+  }
+  button.ghost:active{color:var(--txt);border-color:var(--blue)}
+  button.ghost:disabled{color:#4a5160}
   #status{margin:14px 0 0;font-size:13px;color:var(--dim);min-height:20px}
   .bar{height:3px;background:var(--line);border-radius:2px;overflow:hidden;margin-top:8px}
   .bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .25s}
@@ -62,7 +70,10 @@
 
 <div class="field">
   <label>起点</label>
-  <input id="from" placeholder="如：洪湖市新堤街道" value="洪湖市新堤街道">
+  <div class="locrow">
+    <input id="from" placeholder="如：洪湖市新堤街道" value="洪湖市新堤街道">
+    <button id="loc" class="ghost" type="button">我的位置</button>
+  </div>
 </div>
 <div class="field">
   <label>终点</label>
@@ -134,6 +145,71 @@ function geocode(addr, city){
     });
   });
 }
+
+// ===== 取「我的位置」=====
+// 浏览器给的是 WGS-84，高德用 GCJ-02，不转换会偏 300~500 米。
+// 起终点层面这点偏移不影响，但会让逆地理地址落到隔壁街道，所以还是转。
+function wgs84ToGcj02(lng, lat){
+  var a = 6378245.0, ee = 0.00669342162296594323;
+  if (lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271) return { lng: lng, lat: lat };
+  function tLat(x, y){
+    var r = -100.0 + 2.0*x + 3.0*y + 0.2*y*y + 0.1*x*y + 0.2*Math.sqrt(Math.abs(x));
+    r += (20.0*Math.sin(6.0*x*Math.PI) + 20.0*Math.sin(2.0*x*Math.PI)) * 2.0/3.0;
+    r += (20.0*Math.sin(y*Math.PI) + 40.0*Math.sin(y/3.0*Math.PI)) * 2.0/3.0;
+    r += (160.0*Math.sin(y/12.0*Math.PI) + 320.0*Math.sin(y*Math.PI/30.0)) * 2.0/3.0;
+    return r;
+  }
+  function tLng(x, y){
+    var r = 300.0 + x + 2.0*y + 0.1*x*x + 0.1*x*y + 0.1*Math.sqrt(Math.abs(x));
+    r += (20.0*Math.sin(6.0*x*Math.PI) + 20.0*Math.sin(2.0*x*Math.PI)) * 2.0/3.0;
+    r += (20.0*Math.sin(x*Math.PI) + 40.0*Math.sin(x/3.0*Math.PI)) * 2.0/3.0;
+    r += (150.0*Math.sin(x/12.0*Math.PI) + 300.0*Math.sin(x/30.0*Math.PI)) * 2.0/3.0;
+    return r;
+  }
+  var dLat = tLat(lng - 105.0, lat - 35.0);
+  var dLng = tLng(lng - 105.0, lat - 35.0);
+  var radLat = lat / 180.0 * Math.PI;
+  var magic = Math.sin(radLat);
+  magic = 1 - ee * magic * magic;
+  var sq = Math.sqrt(magic);
+  dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sq) * Math.PI);
+  dLng = (dLng * 180.0) / (a / sq * Math.cos(radLat) * Math.PI);
+  return { lng: lng + dLng, lat: lat + dLat };
+}
+
+// 定位到的坐标存这里：起点框内容没被改过就直接用，省一次地理编码，也更准
+var myLoc = null;
+
+function locateMe(){
+  var btn = $('loc');
+  if (!navigator.geolocation){ setStatus('这个浏览器不支持定位，直接输入地点就行'); return; }
+  btn.disabled = true; btn.textContent = '定位中…';
+  setStatus('正在取当前位置…浏览器会弹权限，请点允许');
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var g = wgs84ToGcj02(pos.coords.longitude, pos.coords.latitude);
+    var gc = new AMap.Geocoder({});
+    gc.getAddress([g.lng, g.lat], function(status, result){
+      var name = '';
+      if (status === 'complete' && result.regeocode){
+        var rg = result.regeocode;
+        name = rg.formattedAddress || '';
+        var comp = rg.addressComponent || {};
+        if (comp.city && name.indexOf(comp.city) === 0) name = name.slice(comp.city.length);
+        if (comp.province && name.indexOf(comp.province) === 0) name = name.slice(comp.province.length);
+      }
+      if (!name) name = g.lng.toFixed(5) + ',' + g.lat.toFixed(5);
+      $('from').value = name;
+      if (!myLoc) myLoc = {};
+      myLoc.lng = g.lng; myLoc.lat = g.lat; myLoc.name = name;
+      setStatus('已定位：' + name + '，直接点下面按钮算');
+      btn.disabled = false; btn.textContent = '我的位置';
+    });
+  }, function(err){
+    btn.disabled = false; btn.textContent = '我的位置';
+    setStatus('定位失败：' + (err.code === 1 ? '你拒绝了位置权限' : '拿不到位置信号') + '，手动输入地点也一样用');
+  }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+}
+
 
 // JS API 没有「不走高速」策略，地面段用 LEAST_FEE 近似（会尽量少上高速）
 // 注意：不能在顶层读 AMap.DrivingPolicy，脚本是异步加载的，那时 AMap 还不存在
@@ -208,7 +284,11 @@ async function run(){
     if (typeof AMap === 'undefined'){ showErr('高德组件未就绪，请刷新重试，或检查 Key 类型是否为「Web端(JS API)」'); return; }
 
     setStatus('定位起终点…'); setBar(.05);
-    var from = await geocode($('from').value.trim(), $('fromCity').value.trim());
+    var fromAddr = $('from').value.trim();
+    // 用「我的位置」得到的坐标就直接用，既省一次编码也更准
+    var from = (myLoc && fromAddr === myLoc.name)
+      ? { lng: myLoc.lng, lat: myLoc.lat, name: fromAddr }
+      : await geocode(fromAddr, $('fromCity').value.trim());
     var to   = await geocode($('to').value.trim(),   $('toCity').value.trim());
     if (!from){ showErr('起点没找到，换个更具体的写法试试'); return; }
     if (!to){   showErr('终点没找到，换个更具体的写法试试'); return; }
@@ -368,6 +448,7 @@ function render(top, cheap, best, fastBase, stat){
 }
 
 $('go').addEventListener('click', run);
+$('loc').addEventListener('click', locateMe);
 </script>
 </body>
 </html>
