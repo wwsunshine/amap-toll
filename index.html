@@ -474,21 +474,21 @@ async function run(){
     });
     if (!rough.length){ showErr('组合为空'); return; }
 
-    // 每个上口取估算最便宜的 2 个出口，再补全局最便宜的
-    var byEntry = {};
-    rough.forEach(function(r){ (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r); });
-    var picks = [];
-    var seenKey = {};
-    Object.keys(byEntry).forEach(function(k){
-      byEntry[k].sort(function(a,b){ return a.estToll-b.estToll; }).slice(0,3).forEach(function(r){
-        var key = r.en.clean + '|' + r.ex.clean;
-        if (!seenKey[key]){ seenKey[key] = 1; picks.push(r); }
-      });
+    // 双向保证：每个上口、每个下口都至少有一条代表组合。
+    // 只按「每上口最便宜 N 个 + 全局最便宜」排，会把江陵这种「离终点远一点但收费更低」的口整片砍掉。
+    var byToll = function(a,b){ return a.estToll-b.estToll; };
+    var byEntry = {}, byExit = {}, picks = [], seenKey = {};
+    function addPick(r){
+      var k = r.en.clean + '|' + r.ex.clean;
+      if (!seenKey[k]){ seenKey[k] = 1; picks.push(r); }
+    }
+    rough.forEach(function(r){
+      (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r);
+      (byExit[r.ex.clean]  = byExit[r.ex.clean]  || []).push(r);
     });
-    rough.sort(function(a,b){ return a.estToll-b.estToll; }).slice(0,8).forEach(function(r){
-      var key = r.en.clean + '|' + r.ex.clean;
-      if (!seenKey[key]){ seenKey[key] = 1; picks.push(r); }
-    });
+    Object.keys(byEntry).forEach(function(k){ byEntry[k].sort(byToll).slice(0,2).forEach(addPick); });
+    Object.keys(byExit).forEach(function(k){  byExit[k].sort(byToll).slice(0,2).forEach(addPick); });
+    rough.sort(byToll).slice(0,10).forEach(addPick);
     picks = picks.slice(0, 40);
 
     setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
