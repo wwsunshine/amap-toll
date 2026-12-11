@@ -476,9 +476,10 @@ async function run(){
     });
     if (!rough.length){ showErr('组合为空'); return; }
 
-    // 双向保证：每个上口、每个下口都至少有一条代表组合。
-    // 只按「每上口最便宜 N 个 + 全局最便宜」排，会把江陵这种「离终点远一点但收费更低」的口整片砍掉。
-    var byToll = function(a,b){ return a.estToll-b.estToll; };
+    // 排序必须用「高速段估算费 + 两端地面段时间」，不能只用高速段费用。
+    // 只看高速段会把汪桥这种「离起点近、离终点还差 60km」的口排到前面，
+    // 真正该选的江陵、白马寺反而一条都进不了候选。
+    var byScore = function(a,b){ return a.estScore-b.estScore; };
     var byEntry = {}, byExit = {}, picks = [], seenKey = {};
     function addPick(r){
       var k = r.en.clean + '|' + r.ex.clean;
@@ -488,9 +489,9 @@ async function run(){
       (byEntry[r.en.clean] = byEntry[r.en.clean] || []).push(r);
       (byExit[r.ex.clean]  = byExit[r.ex.clean]  || []).push(r);
     });
-    Object.keys(byEntry).forEach(function(k){ byEntry[k].sort(byToll).slice(0,2).forEach(addPick); });
-    Object.keys(byExit).forEach(function(k){  byExit[k].sort(byToll).slice(0,2).forEach(addPick); });
-    rough.sort(byToll).slice(0,10).forEach(addPick);
+    Object.keys(byEntry).forEach(function(k){ byEntry[k].sort(byScore).slice(0,2).forEach(addPick); });
+    Object.keys(byExit).forEach(function(k){  byExit[k].sort(byScore).slice(0,2).forEach(addPick); });
+    rough.sort(byScore).slice(0,10).forEach(addPick);
     picks = picks.slice(0, 40);
 
     console.log('[AMAP-DBG]', JSON.stringify({
