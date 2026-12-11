@@ -645,8 +645,8 @@ function render(top, cheap, best, fastBase, free, freeWins, payHour, stat){
       + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
       + '<div class="price">' + r.toll + '<small>元</small></div></div>'
       + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>ETC 约 ' + r.etc + ' 元</span></div>'
-      + (isCheap ? '<div class="tag best">最省钱</div>' : '')
-      + (isBest && !isCheap ? '<div class="tag best">综合最优</div>' : '')
+      + (isCheap ? '<div class="tag best">' + (freeWins ? '收费最省' : '最省钱') + '</div>' : '')
+      + (isBest && !isCheap && !freeWins ? '<div class="tag best">综合最优</div>' : '')
       + '</div>';
   });
 
