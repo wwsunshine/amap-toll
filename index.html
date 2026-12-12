@@ -721,16 +721,18 @@ function refCard(r, tagClass){
 }
 
 // 三种排序：
-// default 维持推荐口径（综合最优置顶，免费胜时排它后面；其余收费按 ETC 费用升序前 10；直达垫底）
-// km      所有卡片（含免费、直达）按里程升序
-// time    所有卡片（含免费、直达）按耗时升序
+// default 维持推荐口径（综合最优置顶，免费胜时排它后面；其余收费按 ETC 费用升序前 15；直达垫底）
+// km      所有卡片（含免费、直达）按里程升序，全量展示
+// time    所有卡片（含免费、直达）按耗时升序，全量展示
 function buildOrder(){
   var v = lastView, objs = refRows();
   var pay = v.rows.slice();
   var order = [];
   if (sortMode === 'default'){
     pay.sort(function(a,b){ return a.etc - b.etc || a.hour - b.hour; });
-    var top = pay.slice(0,10);
+    // 只放 10 条会砍掉用户实际走的组合：荆州博物馆→朱河小学时江陵北→朱河 60 元
+    // 在全部收费组合里排第 12，用户找不到自己的路线。放宽到 15 条。
+    var top = pay.slice(0,15);
     var bestIdx = -1;
     for (var i = 0; i < top.length; i++){
       if (top[i].entry === v.best.entry && top[i].exit === v.best.exit){ bestIdx = i; break; }
@@ -747,7 +749,7 @@ function buildOrder(){
       if (sortMode === 'km') return a.km - b.km || a.etc - b.etc;
       return a.hour - b.hour || a.etc - b.etc;
     });
-    var items = pay.slice(0, 12);
+    var items = pay.slice();
     if (objs.freeRow) items.push(objs.freeRow);
     items.push(objs.baseRow);
     items.sort(function(a,b){
