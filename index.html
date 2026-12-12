@@ -490,9 +490,11 @@ async function run(){
     }
 
     var all = Object.keys(pool).map(function(k){ return pool[k]; });
-    // 上口取离起点最近的 8 个：跑 30km 去远处上高速不现实，留着只会挤占精算名额
+    // 上口取离起点最近的 10 个：跑 30km 去远处上高速不现实，但名额太紧会砍掉
+    // 「离起点稍远、高速段却很长」的口（荆州博物馆→朱河小学走江陵北就是这种：
+    // 江陵北距起点 30km 排第 9，8 个名额时进不来，用户实际却从这上）
     var entries = all.filter(function(t){ return t.toStart <= gateMax; })
-                     .sort(function(a,b){ return a.toStart-b.toStart; }).slice(0, 8);
+                     .sort(function(a,b){ return a.toStart-b.toStart; }).slice(0, 10);
     var exits   = all.filter(function(t){ return t.toEnd   <= gateMax; }).sort(function(a,b){ return a.toEnd-b.toEnd; });
     if (!entries.length || !exits.length){ showErr('没找到合适的收费站，换个大一点的城市名试试'); return; }
 
