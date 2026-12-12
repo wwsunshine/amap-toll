@@ -61,6 +61,9 @@
   }
   .card.hl{border-color:rgba(55,201,139,.55)}
   .why{font-size:12px;color:var(--dim);margin-top:8px;line-height:1.6}
+  .navtip{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.5}
+  .navtip.warn{color:var(--yellow)}
+  .summary.guide{background:#1a2433;border-left:3px solid var(--blue)}
   .card .top{display:flex;justify-content:space-between;align-items:baseline}
   .card .name{font-weight:600;font-size:15px}
   .card .price{font-size:20px;font-weight:700;color:var(--green)}
@@ -602,7 +605,10 @@ async function run(){
         km: Math.round(ins.km + mid.km + outs.km),
         hour: (ins.min + mid.min + outs.min) / 60,
         toll: Math.round(mid.toll),
-        etc: Math.round(mid.toll * 0.95)
+        etc: Math.round(mid.toll * 0.95),
+        // 记录两端地面段引擎「顺手带上的收费」，用于判断高德 App 会不会擅自加高速段
+        insToll: Math.round(ins.toll || 0),
+        outsToll: Math.round(outs.toll || 0)
       });
       setBar(.6 + .35 * (p+1)/picks.length);
     }
@@ -702,12 +708,20 @@ function payCard(r){
     var dM = Math.round((v.cheap.hour - r.hour) * 60);
     why = '<div class="why">比收费最省多花 ' + dP + ' 元，快 ' + dM + ' 分钟（折合 ' + Math.round(dP / (dM/60)) + ' 元/小时），按 ' + v.rate + ' 元/小时折算下来综合最优。</div>';
   }
+  // 高德 App 复现提示：地面段引擎若「顺手带上收费」，高德途经点导航会擅自加高速段
+  var legTxt = [];
+  if (r.insToll > 0) legTxt.push('起点→' + r.entry);
+  if (r.outsToll > 0) legTxt.push(r.exit + '→终点');
+  var nav = legTxt.length
+    ? '<div class="navtip warn">需分段导航：' + legTxt.join('、') + ' 段高德会擅自绕收费路</div>'
+    : '<div class="navtip">高德一次导航可复现（起终点 + 途经点上口/下口）</div>';
   return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + '<div class="price">' + r.toll + '<small>元</small></div></div>'
     + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>ETC 约 ' + r.etc + ' 元</span></div>'
     + tag
     + why
+    + nav
     + '</div>';
 }
 
@@ -807,7 +821,26 @@ function renderView(){
     summary += '<br><span style="font-size:12px">共扫描 ' + v.stat.total + ' 个收费站（上口 ' + v.stat.entries + ' / 下口 ' + v.stat.exits + '）</span>';
   }
 
+  // 高德 App 复现指引：直接给出照着做的导航步骤，不绕弯
+  var guide;
+  if (v.freeWins){
+    guide = '<b>高德照做</b>：直接导航起终点，路线偏好选「不走高速」，全程 0 元。';
+  } else {
+    var b = v.best;
+    if (!b.insToll && !b.outsToll){
+      guide = '<b>高德照做（一次导航）</b>：起点 → 添加途经点「' + b.entry + '」（选高速<b>入口</b>）→ 途经点「' + b.exit + '」（选高速<b>出口</b>）→ 终点。途经点顺序不要调乱。';
+    } else {
+      var segs = [
+        '① 起点 → ' + b.entry + (b.insToll ? '，偏好选「不走高速」（高德会擅自绕收费路）' : '，默认导航'),
+        '② ' + b.entry + ' → ' + b.exit + '，正常走高速',
+        '③ ' + b.exit + ' → 终点' + (b.outsToll ? '，偏好选「不走高速」（否则会多绕一段收费路）' : '，默认导航')
+      ];
+      guide = '<b>高德照做（分段导航，3 段）</b>：' + segs.join('；');
+    }
+  }
+
   html += '<div class="summary">' + summary + '</div>'
+    + '<div class="summary guide">' + guide + '</div>'
     + '<div class="summary warn" style="font-size:12px">'
     + '收费为高德估算，与实付有 5~15% 偏差，看相对排序更可靠。手机上算的是精简版（探测点比电脑版少），结论可能少一两条，但最省钱那条通常一致。'
     + '</div>';
