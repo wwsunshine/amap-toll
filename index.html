@@ -569,15 +569,34 @@ async function run(){
 
     setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
     var inCache = {}, outCache = {}, rows = [], fails = [];
+    // 收费站 POI 坐标都落在高速主线中央：离起点/终点很近时（≤6km），
+    // 导航引擎常把这段地面路规划成绕上高速再下来（实测朱河收费站→3km外的小学
+    // 被 JS API 规划成 43.8km/24元），触发「异常绕路」防线被整组误杀。
+    // 特判：近口地面段按直线×1.4、0 元、35km/h 估算，不进导航引擎。
+    function nearLeg(tollGate, nearEnd, side){
+      var d = (side === 'in') ? tollGate.toStart : tollGate.toEnd;
+      if (d <= 6){
+        return { km: d * 1.4, min: d * 1.4 / 35 * 60, toll: 0, est: true };
+      }
+      return null;
+    }
     for (var p = 0; p < picks.length; p++){
       var pk = picks[p];
-      if (!inCache[pk.en.clean])  inCache[pk.en.clean]  = await drive(from, pk.en, 'ground');
-      if (!outCache[pk.ex.clean]) outCache[pk.ex.clean] = await drive(pk.ex, to, 'ground');
+      if (inCache[pk.en.clean] === undefined){
+        var est = nearLeg(pk.en, from, 'in');
+        inCache[pk.en.clean] = est || await drive(from, pk.en, 'ground');
+      }
+      if (outCache[pk.ex.clean] === undefined){
+        var est2 = nearLeg(pk.ex, to, 'out');
+        outCache[pk.ex.clean] = est2 || await drive(pk.ex, to, 'ground');
+      }
       var mid = await drive(pk.en, pk.ex, 'high');
       var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean];
       if (!ins || !outs || !mid){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' req'); continue; }
       if (ins.km > 85 || outs.km > 85){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' far'); continue; }
-      if (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
+      if (!ins.est && !outs.est && (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20)){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
+      if (ins.est && ins.km > pk.en.toStart*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
+      if (outs.est && outs.km > pk.ex.toEnd*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
       rows.push({
         entry: pk.en.clean, exit: pk.ex.clean,
         km: Math.round(ins.km + mid.km + outs.km),
