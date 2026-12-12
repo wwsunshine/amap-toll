@@ -95,7 +95,7 @@
   <label>起点</label>
   <div class="locrow">
     <div class="wrap">
-      <input id="from" placeholder="如：洪湖市新堤街道" value="洪湖市新堤街道" autocomplete="off">
+      <input id="from" placeholder="如：洪湖市新堤街道" value="" autocomplete="off">
       <div class="tips" id="fromTips"></div>
     </div>
     <button id="loc" class="ghost" type="button">我的位置</button>
@@ -104,7 +104,7 @@
 <div class="field">
   <label>终点</label>
   <div class="wrap">
-    <input id="to" placeholder="如：武汉市徐家棚" value="武汉市徐家棚" autocomplete="off">
+    <input id="to" placeholder="如：武汉市徐家棚" value="" autocomplete="off">
     <div class="tips" id="toTips"></div>
   </div>
 </div>
@@ -384,7 +384,7 @@ function nearTolls(center, radius){
         ps.searchNearBy('收费站', new AMap.LngLat(center.lng, center.lat), radius, function(status, result){
           if (status === 'complete' && result.poiList && result.poiList.pois){
             resolve(result.poiList.pois.map(function(p){
-              return { name: p.name, clean: p.name.replace(/\s*[\(（].*$/, '').trim(), lng: p.location.lng, lat: p.location.lat };
+              return { name: p.name, full: p.name, clean: p.name.replace(/\s*[\(（].*$/, '').trim(), lng: p.location.lng, lat: p.location.lat };
             }));
           } else if (left > 0){
             setTimeout(function(){ resolve(attempt(left - 1)); }, 350);
@@ -602,6 +602,8 @@ async function run(){
       if (outs.est && outs.km > pk.ex.toEnd*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
       rows.push({
         entry: pk.en.clean, exit: pk.ex.clean,
+        entryInfo: gateLabel(pk.en, 'in'),
+        exitInfo: gateLabel(pk.ex, 'out'),
         km: Math.round(ins.km + mid.km + outs.km),
         hour: (ins.min + mid.min + outs.min) / 60,
         toll: Math.round(mid.toll),
@@ -655,6 +657,7 @@ async function run(){
     // 结果先存进视图模型，排序切换只重排内存，不再跑接口
     lastView = { rows: rows, cheap: cheap, best: best, fastBase: fastBase,
                  free: free, freeWins: freeWins, payHour: payHour, rate: HOUR_RATE,
+                 fromName: from.name, toName: to.name,
                  stat: { total: all.length, entries: entries.length, exits: exits.length } };
     sortMode = 'default';
     renderView();
@@ -695,6 +698,35 @@ function refRows(){
   return { freeRow: freeRow, baseRow: baseRow };
 }
 
+// 收费站名带清楚「哪条高速的入口/出口」，老人照着输入不会选错
+function gateLabel(g, role){
+  var m = /[\(（]([^)）]+)[\)）]/.exec(g.full || '');
+  var info = m ? m[1].replace(/^\s*[A-Za-z]+\d*\s*/, '') : '';
+  if (info && /(入口|出口)/.test(info)){
+    // 入口/出口信息已带，直接用
+  } else if (!info){
+    info = (role === 'in') ? '高速入口' : '高速出口';
+  } else {
+    info += (role === 'in') ? '·入口' : '·出口';
+  }
+  return g.clean + '（' + info + '）';
+}
+
+// 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
+function replayGuide(r, v){
+  if (r.insToll > 0 || r.outsToll > 0){
+    var seg = [];
+    seg.push('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」'
+      + (r.insToll > 0 ? '，路线偏好选「不走高速」（不选会多绕一段收费路）' : '，默认导航即可'));
+    seg.push('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速');
+    seg.push('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」'
+      + (r.outsToll > 0 ? '，路线偏好选「不走高速」（不选会多绕一段收费路）' : '，默认导航即可'));
+    return '<b>高德照做（分 3 次导航）</b><br>' + seg.join('；<br>');
+  }
+  return '<b>高德照做（一次导航）</b><br>从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
+    + '①「' + r.entryInfo + '」（上高速）②「' + r.exitInfo + '」（下高速），顺序别弄反。';
+}
+
 function payCard(r){
   var v = lastView;
   var isCheap = (r.entry === v.cheap.entry && r.exit === v.cheap.exit);
@@ -708,13 +740,8 @@ function payCard(r){
     var dM = Math.round((v.cheap.hour - r.hour) * 60);
     why = '<div class="why">比收费最省多花 ' + dP + ' 元，快 ' + dM + ' 分钟（折合 ' + Math.round(dP / (dM/60)) + ' 元/小时），按 ' + v.rate + ' 元/小时折算下来综合最优。</div>';
   }
-  // 高德 App 复现提示：地面段引擎若「顺手带上收费」，高德途经点导航会擅自加高速段
-  var legTxt = [];
-  if (r.insToll > 0) legTxt.push('起点→' + r.entry);
-  if (r.outsToll > 0) legTxt.push(r.exit + '→终点');
-  var nav = legTxt.length
-    ? '<div class="navtip warn">需分段导航：' + legTxt.join('、') + ' 段高德会擅自绕收费路</div>'
-    : '<div class="navtip">高德一次导航可复现（起终点 + 途经点上口/下口）</div>';
+  // 高德 App 复现提示：老人版完整步骤，直接替换掉原来一句式的「需分段导航」
+  var nav = '<div class="navtip">' + replayGuide(r, v) + '</div>';
   return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + '<div class="price">' + r.toll + '<small>元</small></div></div>'
@@ -824,19 +851,9 @@ function renderView(){
   // 高德 App 复现指引：直接给出照着做的导航步骤，不绕弯
   var guide;
   if (v.freeWins){
-    guide = '<b>高德照做</b>：直接导航起终点，路线偏好选「不走高速」，全程 0 元。';
+    guide = '<b>高德照做</b>：直接导航「' + v.fromName + '」到「' + v.toName + '」，路线偏好选「不走高速」，全程 0 元。';
   } else {
-    var b = v.best;
-    if (!b.insToll && !b.outsToll){
-      guide = '<b>高德照做（一次导航）</b>：起点 → 添加途经点「' + b.entry + '」（选高速<b>入口</b>）→ 途经点「' + b.exit + '」（选高速<b>出口</b>）→ 终点。途经点顺序不要调乱。';
-    } else {
-      var segs = [
-        '① 起点 → ' + b.entry + (b.insToll ? '，偏好选「不走高速」（高德会擅自绕收费路）' : '，默认导航'),
-        '② ' + b.entry + ' → ' + b.exit + '，正常走高速',
-        '③ ' + b.exit + ' → 终点' + (b.outsToll ? '，偏好选「不走高速」（否则会多绕一段收费路）' : '，默认导航')
-      ];
-      guide = '<b>高德照做（分段导航，3 段）</b>：' + segs.join('；');
-    }
+    guide = replayGuide(v.best, v);
   }
 
   html += '<div class="summary">' + summary + '</div>'
