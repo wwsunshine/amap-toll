@@ -65,6 +65,21 @@
     border-color:rgba(52,201,139,.5);
     background:linear-gradient(180deg, rgba(52,201,139,.06), rgba(52,201,139,0) 55%), var(--card);
   }
+  .card.free{
+    border-color:rgba(52,201,139,.45);
+    border-left:3px solid var(--green);
+  }
+  .flist-note{margin-top:10px;font-size:12px;color:var(--dim)}
+  .fline{
+    margin-top:8px;padding:9px 11px;background:var(--card2);
+    border:1px solid var(--line);border-radius:12px;
+  }
+  .fline .fhead{font-size:13px;font-weight:700;color:var(--green);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .fline .fnum{color:var(--txt);font-weight:600}
+  .fline .fzero{font-size:12px;font-weight:700;color:var(--green);background:rgba(52,201,139,.13);border:1px solid rgba(52,201,139,.35);border-radius:999px;padding:1px 8px}
+  .fline .fvia{font-size:13px;color:var(--dim);margin-top:4px;line-height:1.7}
+  .fline .fvia b{color:var(--txt);font-weight:600}
+  .tag.free{background:rgba(52,201,139,.13);color:var(--green);border-color:rgba(52,201,139,.35)}
   .card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
   .card .name{font-weight:600;font-size:16px;line-height:1.45}
   .card .price{
@@ -402,6 +417,77 @@ function drive(a, b, kind){
   return attempt(2);
 }
 
+// 收集全部免费路线：「少收费」和「距离最短」两种策略各搜一次，
+// 所有备选方案都拿回来，只留过路费 0 元的，按时间短到长排序
+function driveFreeList(a, b){
+  var list = [];
+  function collect(policy){
+    return throttle().then(function(){
+      return new Promise(function(resolve){
+        var d = new AMap.Driving({
+          policy: policy,
+          map: null, hideMarkers: true, extensions: 'all'
+        });
+        d.search(new AMap.LngLat(a.lng, a.lat), new AMap.LngLat(b.lng, b.lat), function(status, result){
+          if (status === 'complete' && result.routes){
+            result.routes.forEach(function(r){
+              if ((parseFloat(r.tolls || 0) || 0) > 0) return;   // 只留真 0 元的
+              var pts = [];
+              (r.steps || []).forEach(function(st){
+                (st.path || []).forEach(function(p){ pts.push({ lng: p.lng, lat: p.lat }); });
+              });
+              list.push({ km: r.distance / 1000, min: r.time / 60, toll: 0, pts: pts });
+            });
+          }
+          resolve();
+        });
+      });
+    });
+  }
+  return collect(AMap.DrivingPolicy.LEAST_FEE)
+    .then(function(){ return collect(AMap.DrivingPolicy.LEAST_DISTANCE); })
+    .then(function(){
+      var seen = {}, out = [];
+      list.forEach(function(r){
+        var k = Math.round(r.km) + '|' + Math.round(r.min);
+        if (seen[k]) return;
+        seen[k] = 1;
+        out.push(r);
+      });
+      out.sort(function(x, y){ return x.min - y.min; });
+      return out;
+    });
+}
+
+// 轨迹上一个点逆地理出乡镇名，当免费路线的途经点
+function regeoTown(p){
+  return throttle().then(function(){
+    return new Promise(function(resolve){
+      var gc = new AMap.Geocoder({});
+      gc.getAddress([p.lng, p.lat], function(status, result){
+        if (status === 'complete' && result.regeocode){
+          var comp = result.regeocode.addressComponent || {};
+          var town = comp.township && String(comp.township).length ? String(comp.township) : '';
+          if (!town && comp.district) town = String(comp.district);
+          resolve(town || null);
+        } else resolve(null);
+      });
+    });
+  });
+}
+
+// 沿免费路线轨迹按里程等分取中间点，逆地理出「经过哪几个地方」
+async function routeTowns(pts){
+  if (!pts || pts.length < 3) return [];
+  var towns = [], seen = {}, n = 3;
+  for (var i = 1; i <= n; i++){
+    var p = pts[Math.floor(pts.length * i / (n + 1))];
+    var name = await regeoTown(p);
+    if (name && !seen[name]){ seen[name] = 1; towns.push(name); }
+  }
+  return towns;
+}
+
 function nearTolls(center, radius){
   function attempt(left){
     return throttle().then(function(){
@@ -467,18 +553,16 @@ async function run(){
       return;
     }
 
-    // 免费路线：哪条路能不上高速。JS API 没有「不走高速」策略，
-    // 用「少收费」和「距离最短」两种策略各算一次，取过路费更低的那条当参照
+    // 免费路线：把所有 0 元方案全收回来按时间排序，每条再取沿途乡镇名
     setStatus('算免费路线作对比…'); setBar(.13);
-    var freeA = await drive(from, to, 'ground');
-    var freeB = await drive(from, to, 'short');
-    var free = null;
-    [freeA, freeB].forEach(function(f){
-      if (!f) return;
-      if (!free) { free = f; return; }
-      if (f.toll < free.toll) free = f;
-      else if (f.toll === free.toll && f.min < free.min) free = f;
-    });
+    var freeList = await driveFreeList(from, to);
+    var free = freeList.length ? freeList[0] : null;
+    if (free){
+      setStatus('提取免费路线途经点…');
+      for (var fi = 0; fi < Math.min(freeList.length, 6); fi++){
+        freeList[fi].towns = await routeTowns(freeList[fi].pts);
+      }
+    }
 
     var totalH = straightKm;
     var gateMax = Math.min(Math.max(totalH * 0.5, 30), 65);
@@ -684,7 +768,7 @@ async function run(){
 
     // 结果先存进视图模型，排序切换只重排内存，不再跑接口
     lastView = { rows: rows, cheap: cheap, best: best, fastBase: fastBase,
-                 free: free, freeWins: freeWins, payHour: payHour, rate: HOUR_RATE,
+                 free: free, freeList: freeList, freeWins: freeWins, payHour: payHour, rate: HOUR_RATE,
                  fromName: from.name, toName: to.name,
                  stat: { total: all.length, entries: entries.length, exits: exits.length } };
     sortMode = 'default';
@@ -786,6 +870,32 @@ function refCard(r, tagClass){
     + '</div>';
 }
 
+// 免费通行卡：绿色标识一眼可辨，所有 0 元路线按时间短到长列出，
+// 每条写清「里程、时间、经过哪几个地方，最后到终点」
+function freeCard(v){
+  var list = v.freeList || [];
+  var lines = list.map(function(r, i){
+    var towns = r.towns || [];
+    var via = towns.length
+      ? '从 <b>' + v.fromName + '</b> 出发 → ' + towns.join(' → ') + '，最后到 <b>' + v.toName + '</b>'
+      : '从 <b>' + v.fromName + '</b> 直达 <b>' + v.toName + '</b>';
+    return '<div class="fline">'
+      + '<div class="fhead">路线' + (i + 1) + '：<span class="fnum">' + Math.round(r.km) + ' km，' + (r.min / 60).toFixed(2) + ' 小时</span>'
+      + '<span class="fzero">0 元</span></div>'
+      + '<div class="fvia">' + via + '</div>'
+      + '</div>';
+  }).join('');
+  var tags = '<div class="tags"><div class="tag free">免费通行</div>'
+    + (v.freeWins ? '<div class="tag best">推荐</div>' : '') + '</div>';
+  return '<div class="card free">'
+    + '<div class="top"><div class="name">全程不走高速</div>'
+    + '<div class="price">0<small>元</small></div></div>'
+    + tags
+    + (list.length > 1 ? '<div class="flist-note">' + list.length + ' 条免费路线，按时间从短到长：</div>' : '')
+    + lines
+    + '</div>';
+}
+
 // 三种排序：
 // default 维持推荐口径（综合最优置顶，免费胜时排它后面；其余收费按 ETC 费用升序前 15；直达垫底）
 // km      所有卡片（含免费、直达）按里程升序，全量展示
@@ -843,7 +953,7 @@ function renderView(){
   var order = buildOrder();
   var html = bar;
   order.forEach(function(it){
-    if (it.kind === 'free') html += refCard(it, v.freeWins ? 'best' : 'alt');
+    if (it.kind === 'free') html += freeCard(v);
     else if (it.kind === 'base') html += refCard(it, 'alt');
     else html += payCard(it);
   });
@@ -859,7 +969,8 @@ function renderView(){
       + '收费方案里最省的是 <b>' + v.cheap.entry + ' → ' + v.cheap.exit + '</b>（' + v.cheap.toll + ' 元 / ' + v.cheap.hour.toFixed(2) + ' 小时），'
       + (fDiffMin <= 0
           ? '花了钱还更慢，没有任何理由上高速。'
-          : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + v.cheap.etc + ' 元</b>，折合 <b>' + Math.round(v.payHour) + ' 元/小时</b>，不值。');
+          : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + v.cheap.etc + ' 元</b>，折合 <b>' + Math.round(v.payHour) + ' 元/小时</b>，不值。')
+      + '免费路线共 <b>' + (v.freeList ? v.freeList.length : 0) + ' 条</b>，见上面绿色卡片，按时间从短到长排好。';
   } else {
     summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + v.cheap.toll + ' 元 / ' + v.cheap.km + ' km / ' + v.cheap.hour.toFixed(2) + ' 小时<br>'
       + '综合最优（费用 + 时间 × ' + v.rate + ' 元/小时 折算）：<b>' + v.best.entry + ' → ' + v.best.exit + '</b>' + (v.best.entry===v.cheap.entry&&v.best.exit===v.cheap.exit?'（同上）':'') + '<br>'
