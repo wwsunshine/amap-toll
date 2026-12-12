@@ -128,6 +128,17 @@
     background:transparent;border:0;color:var(--dim);border-radius:9px;
   }
   .sortbar .sort.on{background:var(--card);color:var(--txt);box-shadow:0 1px 4px rgba(0,0,0,.35)}
+  .fab{
+    position:fixed;right:14px;bottom:26px;z-index:60;
+    display:flex;flex-direction:column;gap:8px;
+  }
+  .fab button{
+    width:auto;margin:0;padding:9px 13px;font-size:13px;font-weight:600;
+    border-radius:999px;border:1px solid var(--line);color:var(--txt);
+    background:rgba(28,33,44,.88);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    box-shadow:0 4px 14px rgba(0,0,0,.45);
+  }
+  .fab button:active{transform:scale(.96);color:var(--blue);border-color:var(--blue)}
 </style>
 </head>
 <body>
@@ -185,6 +196,11 @@ var AMAP_JS_KEY = '72cb1b734d2e0b2800c9e1807220506c';
   document.head.appendChild(s);
 })();
 </script>
+
+<div class="fab">
+  <button id="toTop" type="button" aria-label="回到页面顶部">▲ 回顶部</button>
+  <button id="toBottom" type="button" aria-label="跳到页面底部">▼ 去底部</button>
+</div>
 
 <script>
 var $ = function(id){ return document.getElementById(id); };
@@ -1013,6 +1029,9 @@ function renderView(){
 
 $('go').addEventListener('click', run);
 $('loc').addEventListener('click', locateMe);
+// 直达页首 / 页尾：结果列表很长，老人上下翻页不方便
+$('toTop').addEventListener('click', function(){ window.scrollTo({ top: 0, behavior: 'smooth' }); });
+$('toBottom').addEventListener('click', function(){ window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' }); });
 // 脚本可能在高德加载完之后才执行，这里补一次，避免联想没绑上
 if (window.__amapReady) initAutoComplete();
 </script>
