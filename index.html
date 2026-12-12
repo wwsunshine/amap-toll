@@ -698,18 +698,15 @@ function refRows(){
   return { freeRow: freeRow, baseRow: baseRow };
 }
 
-// 收费站名带清楚「哪条高速的入口/出口」，老人照着输入不会选错
+// 收费站名带清楚「哪条高速的入口/出口」，老人照着输入不会选错。
+// 注意：POI 名里的「入口/出口」是高速主线视角（对驾车人恰好相反），
+// 这里按角色强制改口：上高速的口一律叫「入口」，下高速的口一律叫「出口」。
 function gateLabel(g, role){
   var m = /[\(（]([^)）]+)[\)）]/.exec(g.full || '');
   var info = m ? m[1].replace(/^\s*[A-Za-z]+\d*\s*/, '') : '';
-  if (info && /(入口|出口)/.test(info)){
-    // 入口/出口信息已带，直接用
-  } else if (!info){
-    info = (role === 'in') ? '高速入口' : '高速出口';
-  } else {
-    info += (role === 'in') ? '·入口' : '·出口';
-  }
-  return g.clean + '（' + info + '）';
+  info = info.replace(/(入口|出口)[东南西北]*向?/g, '').replace(/[·\s·]+$/, '').trim();
+  var tag = (role === 'in') ? '入口' : '出口';
+  return g.clean + '（' + (info ? info + '·' : '') + tag + '）';
 }
 
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
