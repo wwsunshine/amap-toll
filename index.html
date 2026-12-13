@@ -79,6 +79,23 @@
   .fline .fzero{font-size:12px;font-weight:700;color:var(--green);background:rgba(52,201,139,.13);border:1px solid rgba(52,201,139,.35);border-radius:999px;padding:1px 8px}
   .fline .fvia{font-size:13px;color:var(--dim);margin-top:4px;line-height:1.7}
   .fline .fvia b{color:var(--txt);font-weight:600}
+  .fline .fsteps{margin-top:8px}
+  .fline .fsteps summary{
+    cursor:pointer;font-size:12px;font-weight:600;color:var(--green);
+    padding:6px 0;user-select:none;-webkit-tap-highlight-color:transparent;
+  }
+  .fline .fsteps ol{margin:4px 0 0;padding-left:0;list-style:none;border-top:1px dashed var(--line);padding-top:6px}
+  .fline .fsteps li{
+    font-size:12.5px;color:var(--txt);line-height:1.55;
+    padding:4px 0 4px 30px;position:relative;border-bottom:1px dashed rgba(150,150,150,.15);
+  }
+  .fline .fsteps li:last-child{border-bottom:none}
+  .fline .fsteps .sn{
+    position:absolute;left:0;top:7px;width:20px;height:20px;border-radius:50%;
+    background:rgba(52,201,139,.13);color:var(--green);font-size:11px;font-weight:700;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .fline .fsteps .skm{color:var(--dim);font-size:11px;margin-left:6px;white-space:nowrap}
   .tag.free{background:rgba(52,201,139,.13);color:var(--green);border-color:rgba(52,201,139,.35)}
   .card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
   .card .name{font-weight:600;font-size:16px;line-height:1.45}
@@ -595,7 +612,14 @@ function driveFreeList(a, b){
               var pts = [], steps = [];
               (r.steps || []).forEach(function(st){
                 (st.path || []).forEach(function(p){ pts.push({ lng: p.lng, lat: p.lat }); });
-                if (st.road && st.distance) steps.push({ road: st.road, km: st.distance / 1000 });
+                if (st.distance){
+                  // 完整每一步：instruction 就是高德 App「路线详情」里的那句指引
+                  steps.push({
+                    ins: String(st.instruction || '').replace(/<[^>]+>/g, '').trim(),
+                    road: String(st.road || '').trim(),
+                    km: st.distance / 1000
+                  });
+                }
               });
               list.push({ km: r.distance / 1000, min: r.time / 60, toll: 0, pts: pts, steps: steps });
             });
@@ -1191,7 +1215,8 @@ function refCard(r, tagClass){
 }
 
 // 免费通行卡：绿色标识一眼可辨，所有 0 元路线按时间短到长列出，
-// 每条写清「里程、时间、经过哪几个地方，最后到终点」
+// 每条写清「里程、时间、经过哪几个地方，最后到终点」，
+// 并像高德 App 的「路线详情」一样附上每一步怎么走的完整指引（第一条默认展开）
 function freeCard(v){
   var list = v.freeList || [];
   var lines = list.map(function(r, i){
@@ -1199,10 +1224,22 @@ function freeCard(v){
     var via = towns.length
       ? '从 <b>' + v.fromName + '</b> 出发 → 经 <b>' + towns.join('</b> → 经 <b>') + '</b>，最后到 <b>' + v.toName + '</b>'
       : '从 <b>' + v.fromName + '</b> 直达 <b>' + v.toName + '</b>';
+    var stepsHtml = '';
+    if (r.steps && r.steps.length){
+      var items = r.steps.map(function(st, si){
+        var ins = st.ins || st.road || '继续行驶';
+        return '<li><span class="sn">' + (si + 1) + '</span>' + ins
+          + '<span class="skm">' + st.km.toFixed(1) + ' km</span></li>';
+      }).join('');
+      stepsHtml = '<details class="fsteps"' + (i === 0 ? ' open' : '') + '>'
+        + '<summary>路线详情（共 ' + r.steps.length + ' 步）</summary>'
+        + '<ol>' + items + '</ol></details>';
+    }
     return '<div class="fline">'
       + '<div class="fhead">路线' + (i + 1) + '：<span class="fnum">' + Math.round(r.km) + ' km，' + fmtDur(r.min / 60) + '</span>'
       + '<span class="fzero">0 元</span></div>'
       + '<div class="fvia">' + via + '</div>'
+      + stepsHtml
       + '</div>';
   }).join('');
   var tags = '<div class="tags"><div class="tag free">免费通行</div>'
