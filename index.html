@@ -229,7 +229,8 @@ function setStatus(m){ $('status').textContent = m || ''; }
 function setBar(p){ $('bar').firstElementChild.style.width = (p*100) + '%'; }
 
 // 所有请求走一个限速队列：高德按「每秒次数」限流，并发多了只会撞限流
-var QPS_GAP = 320;
+// 实测限流线约 3.2~3.7 QPS（间隔 270~312ms），300ms 贴着上限、留 10% 余量防误伤
+var QPS_GAP = 300;
 
 // 单个请求超时保护：网络卡住时宁可跳过也不让整页挂死
 function withTimeout(promise, ms){
@@ -300,6 +301,28 @@ function wgs84ToGcj02(lng, lat){
 // 选中的地点坐标存这里：输入框内容没被改过就直接用，省一次地理编码，也更准
 var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
+
+// 结果缓存：同样的起终点（坐标 4 位小数一致）7 天内直接秒出，不再重跑接口
+var CACHE_KEY = 'amap_result_v1';
+function cacheKey(from, to){
+  function r4(n){ return Math.round(n * 1e4) / 1e4; }
+  return r4(from.lng) + ',' + r4(from.lat) + '|' + r4(to.lng) + ',' + r4(to.lat);
+}
+function loadCache(k){
+  try {
+    var c = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+    var v = c[k];
+    if (v && v.view && Date.now() - v.ts < 7 * 24 * 3600e3) return v.view;
+  } catch(e){}
+  return null;
+}
+function saveCache(k, view){
+  try {
+    var c = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+    c[k] = { ts: Date.now(), view: view };
+    localStorage.setItem(CACHE_KEY, JSON.stringify(c));
+  } catch(e){}
+}
 
 // ===== 历史记录与高频自学习（只存本机，不上传）=====
 var HIST_KEY = 'amap_hist_v1';
@@ -580,7 +603,7 @@ function regeoTown(p){
 // 沿免费路线轨迹按里程等分取中间点，逆地理出「经过哪几个地方」
 async function routeTowns(pts){
   if (!pts || pts.length < 3) return [];
-  var towns = [], seen = {}, n = 3;
+  var towns = [], seen = {}, n = 2;
   for (var i = 1; i <= n; i++){
     var p = pts[Math.floor(pts.length * i / (n + 1))];
     var name = await regeoTown(p);
@@ -644,6 +667,18 @@ async function run(){
     // 记进历史与高频，下次打一个字就联想出来
     recordUse('from', from.name, from.lng, from.lat);
     recordUse('to', to.name, to.lng, to.lat);
+
+    // 同样的起终点 7 天内算过：直接渲染上次结果，秒出
+    var ck = cacheKey(from, to);
+    var cached = loadCache(ck);
+    if (cached){
+      lastView = cached;
+      sortMode = 'default';
+      renderView();
+      setStatus('命中本机缓存，秒出（7 天内相同起终点；想重新算可点「清除本机历史」后再算）');
+      setBar(1);
+      return;
+    }
 
     setStatus('算直达基线…'); setBar(.1);
     var base = await withTimeout(driveFull(from, to));
@@ -864,9 +899,9 @@ async function run(){
     //   地面有免费路但 App 默认走高速省时间时又漏提醒。
     setStatus('校验高德默认偏好…'); setBar(.965);
     var checkSet = {}, checkList = [];
-    // 只对最可能被用户点开的前 6 张卡 + 最省/综合最优做校验，
+    // 只对最可能被用户点开的前 4 张卡 + 最省/综合最优做校验，
     // 全量校验会多花十几秒，不值；没校验到的卡按「默认导航即可」保守处理
-    var topRows = rows.slice().sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; }).slice(0, 6);
+    var topRows = rows.slice().sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; }).slice(0, 4);
     topRows.push(cheap); topRows.push(best);
     topRows.forEach(function(r){
       if (!checkSet['i' + r.entry]){ checkSet['i' + r.entry] = 1; checkList.push(['in', r.entry]); }
@@ -919,6 +954,7 @@ async function run(){
                  free: free, freeList: freeList, freeWins: freeWins, payHour: payHour, rate: HOUR_RATE,
                  fromName: from.name, toName: to.name,
                  stat: { total: all.length, entries: entries.length, exits: exits.length } };
+    saveCache(ck, lastView);
     sortMode = 'default';
     renderView();
     if (fails.length > picks.length * 0.3){
