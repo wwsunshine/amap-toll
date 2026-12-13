@@ -185,15 +185,28 @@ var AMAP_JS_KEY = '72cb1b734d2e0b2800c9e1807220506c';
 // ===========================================================
 
 (function loadAMap(){
-  var s = document.createElement('script');
-  s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + AMAP_JS_KEY +
-          '&plugin=AMap.Driving,AMap.PlaceSearch,AMap.Geocoder,AMap.AutoComplete';
-  s.onload = function(){
-    window.__amapReady = true;
-    if (window.initAutoComplete) window.initAutoComplete();
-  };
-  s.onerror = function(){ showErr('高德 JS API 加载失败，检查 Key 是否为「Web端(JS API)」类型'); };
-  document.head.appendChild(s);
+  var tries = 0;
+  function load(){
+    tries++;
+    var s = document.createElement('script');
+    s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + AMAP_JS_KEY +
+            '&plugin=AMap.Driving,AMap.PlaceSearch,AMap.Geocoder,AMap.AutoComplete';
+    s.onload = function(){
+      window.__amapReady = true;
+      if (window.initAutoComplete) window.initAutoComplete();
+    };
+    // 网络抖动时自动重试，不再一失败就趴下
+    s.onerror = function(){
+      if (tries < 3){
+        setStatus('高德组件加载失败，正在自动重试（' + tries + '/3）…');
+        setTimeout(load, 1500);
+      } else {
+        showErr('高德 JS API 加载失败：网络可能不通，请下拉刷新重试。若一直失败，检查 Key 是否为「Web端(JS API)」类型');
+      }
+    };
+    document.head.appendChild(s);
+  }
+  load();
 })();
 </script>
 
@@ -210,6 +223,14 @@ function setBar(p){ $('bar').firstElementChild.style.width = (p*100) + '%'; }
 
 // 所有请求走一个限速队列：高德按「每秒次数」限流，并发多了只会撞限流
 var QPS_GAP = 320;
+
+// 单个请求超时保护：网络卡住时宁可跳过也不让整页挂死
+function withTimeout(promise, ms){
+  return Promise.race([
+    promise,
+    new Promise(function(r){ setTimeout(function(){ r(null); }, ms || 9000); })
+  ]);
+}
 var lastAt = 0;
 function throttle(){
   var now = Date.now();
@@ -273,36 +294,93 @@ function wgs84ToGcj02(lng, lat){
 var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
 
-// ===== 输入联想：最多给 5 条 =====
+// ===== 历史记录与高频自学习（只存本机，不上传）=====
+var HIST_KEY = 'amap_hist_v1';
+function loadHist(){
+  try { return JSON.parse(localStorage.getItem(HIST_KEY) || '') || {}; }
+  catch(e){ return {}; }
+}
+function saveHist(h){
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(h)); } catch(e){}
+}
+// 每次成功算完一条路线就记一笔：最近 10 条历史 + 地名累计次数
+function recordUse(side, name, lng, lat){
+  if (!name || lng === undefined) return;
+  var h = loadHist();
+  var arr = h[side] || [];
+  arr = arr.filter(function(x){ return x.name !== name; });
+  arr.unshift({ name: name, lng: lng, lat: lat });
+  h[side] = arr.slice(0, 10);
+  h.freq = h.freq || {};
+  var f = h.freq[name] || { n: 0 };
+  f.n = (f.n || 0) + 1;
+  f.lng = lng; f.lat = lat;
+  h.freq[name] = f;
+  saveHist(h);
+}
+// 本地联想：高频地名优先（按使用次数），最近输入过的补在后面，打一个字就出来
+function localTips(side, kw){
+  var h = loadHist(), out = [];
+  var fmap = h.freq || {}, freq = [];
+  Object.keys(fmap).forEach(function(n){
+    if (n.indexOf(kw) === 0){
+      freq.push({ name: n, lng: fmap[n].lng, lat: fmap[n].lat, n: fmap[n].n });
+    }
+  });
+  freq.sort(function(a, b){ return b.n - a.n; });
+  freq.forEach(function(f){ out.push({ name: f.name, lng: f.lng, lat: f.lat, tag: '常用' }); });
+  (h[side] || []).forEach(function(x){
+    if (x.name.indexOf(kw) === 0 && !out.some(function(o){ return o.name === x.name; })){
+      out.push({ name: x.name, lng: x.lng, lat: x.lat, tag: '最近' });
+    }
+  });
+  return out.slice(0, 5);
+}
+
+// ===== 输入联想：本地常用/历史先行，高德联想补全 =====
 function bindTips(inputId, tipsId){
   var input = $(inputId), box = $(tipsId);
   if (!input || !box) return;
   var ac = new AMap.AutoComplete({ city: '', citylimit: false });
   var timer = null, seq = 0;
+  var store = [];
 
   function hide(){ box.classList.remove('on'); box.innerHTML = ''; }
+
+  function render(list){
+    if (!list.length){ hide(); return; }
+    store = list;
+    box.innerHTML = list.map(function(t, i){
+      return '<div class="tip" data-i="' + i + '">' + t.name
+           + '<span>' + (t.tag ? '「' + t.tag + '」' : '') + (t.district ? ' ' + t.district : '') + '</span></div>';
+    }).join('');
+    box.classList.add('on');
+  }
 
   input.addEventListener('input', function(){
     var kw = input.value.trim();
     clearTimeout(timer);
-    if (kw.length < 2){ hide(); return; }
-    // 城市框填了就锁定该城市，避免"洪湖"联出深圳、天津的同名地点
+    if (kw.length < 1){ hide(); return; }
+    // 第一步：本地高频 + 历史，打一个字立刻出
+    var locals = localTips(inputId, kw);
+    render(locals);
+    // 第二步：高德联想补全（两个字以上才查，省配额）
+    if (kw.length < 2) return;
     var cityInput = $(inputId + 'City');
     if (cityInput && ac.setCity) ac.setCity(cityInput.value.trim());
     timer = setTimeout(function(){
       var my = ++seq;
       throttle().then(function(){
         ac.search(kw, function(status, result){
-          if (my !== seq) return;                     // 输入已经变了，丢掉这次结果
+          if (my !== seq) return;
           var tips = (status === 'complete' && result.tips) ? result.tips : [];
-          tips = tips.filter(function(t){ return t && t.name && t.location; }).slice(0, 5);
-          if (!tips.length){ hide(); return; }
-          tipStore[inputId] = tips;
-          box.innerHTML = tips.map(function(t, i){
-            return '<div class="tip" data-i="' + i + '">' + t.name
-                 + '<span>' + (t.district || '') + '</span></div>';
-          }).join('');
-          box.classList.add('on');
+          tips = tips.filter(function(t){ return t && t.name && t.location; }).slice(0, 5)
+                     .map(function(t){ return { name: t.name, lng: t.location.lng, lat: t.location.lat, district: t.district }; });
+          var merged = locals.slice();
+          tips.forEach(function(t){
+            if (!merged.some(function(o){ return o.name === t.name; })) merged.push(t);
+          });
+          render(merged.slice(0, 6));
         });
       });
     }, 280);
@@ -311,12 +389,12 @@ function bindTips(inputId, tipsId){
   box.addEventListener('click', function(e){
     var el = e.target.closest('.tip');
     if (!el) return;
-    var t = (tipStore[inputId] || [])[+el.getAttribute('data-i')];
+    var t = store[+el.getAttribute('data-i')];
     if (!t) return;
     input.value = t.name;
-    picked[inputId] = { lng: t.location.lng, lat: t.location.lat, name: t.name };
+    if (t.lng !== undefined) picked[inputId] = { lng: t.lng, lat: t.lat, name: t.name };
     hide();
-    setStatus('已选：' + t.name + (t.district ? '（' + t.district + '）' : '') + '，可直接点下面按钮');
+    setStatus('已选：' + t.name + '，可直接点下面按钮');
   });
 
   input.addEventListener('blur', function(){ setTimeout(hide, 200); });
@@ -550,16 +628,19 @@ async function run(){
     // 联想选中或定位得到的坐标直接复用，既省一次编码也更准
     var from = (picked.from && fromAddr === picked.from.name)
       ? { lng: picked.from.lng, lat: picked.from.lat, name: fromAddr }
-      : await geocode(fromAddr, $('fromCity').value.trim());
+      : await withTimeout(geocode(fromAddr, $('fromCity').value.trim()));
     var to   = (picked.to && toAddr === picked.to.name)
       ? { lng: picked.to.lng, lat: picked.to.lat, name: toAddr }
-      : await geocode(toAddr, $('toCity').value.trim());
-    if (!from){ showErr('起点没找到，换个更具体的写法试试'); return; }
-    if (!to){   showErr('终点没找到，换个更具体的写法试试'); return; }
+      : await withTimeout(geocode(toAddr, $('toCity').value.trim()));
+    if (!from){ showErr('起点没找到，网络不畅时换个更具体的写法再试'); return; }
+    if (!to){   showErr('终点没找到，网络不畅时换个更具体的写法再试'); return; }
+    // 记进历史与高频，下次打一个字就联想出来
+    recordUse('from', from.name, from.lng, from.lat);
+    recordUse('to', to.name, to.lng, to.lat);
 
     setStatus('算直达基线…'); setBar(.1);
-    var base = await driveFull(from, to);
-    if (!base){ showErr('路线规划失败，可能是两点之间不可达'); return; }
+    var base = await withTimeout(driveFull(from, to));
+    if (!base){ showErr('路线规划失败，网络可能不通，稍后再试一次'); return; }
 
     // 起终点几乎重合：任何「上高速再下来」都是纯绕路，直接给结论，连扫描都不用跑
     var straightKm = haversine(from, to);
@@ -571,7 +652,7 @@ async function run(){
 
     // 免费路线：把所有 0 元方案全收回来按时间排序，每条再取沿途乡镇名
     setStatus('算免费路线作对比…'); setBar(.13);
-    var freeList = await driveFreeList(from, to);
+    var freeList = await withTimeout(driveFreeList(from, to));
     var free = freeList.length ? freeList[0] : null;
     if (free){
       setStatus('提取免费路线途经点…');
@@ -606,7 +687,7 @@ async function run(){
     var pool = {};
     var seen = {};
     for (var i = 0; i < probes.length; i++){
-      var list = await nearTolls(probes[i].c, probes[i].r);
+      var list = await withTimeout(nearTolls(probes[i].c, probes[i].r));
       for (var j = 0; j < list.length; j++){
         var t = list[j];
         if (t.clean === '收费站') continue;
@@ -699,7 +780,7 @@ async function run(){
     });
 
     setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
-    var inCache = {}, outCache = {}, rows = [], fails = [];
+    var inCache = {}, outCache = {}, inFee = {}, outFee = {}, rows = [], fails = [];
     // 收费站 POI 坐标都落在高速主线中央：离起点/终点很近时（≤6km），
     // 导航引擎常把这段地面路规划成绕上高速再下来（实测朱河收费站→3km外的小学
     // 被 JS API 规划成 43.8km/24元），触发「异常绕路」防线被整组误杀。
@@ -715,13 +796,15 @@ async function run(){
       var pk = picks[p];
       if (inCache[pk.en.clean] === undefined){
         var est = nearLeg(pk.en, from, 'in');
-        inCache[pk.en.clean] = est || await drive(from, pk.en, 'ground');
+        inCache[pk.en.clean] = est || await withTimeout(drive(from, pk.en, 'ground'));
+        inFee[pk.en.clean] = inCache[pk.en.clean] ? Math.round(inCache[pk.en.clean].toll || 0) : 0;
       }
       if (outCache[pk.ex.clean] === undefined){
         var est2 = nearLeg(pk.ex, to, 'out');
-        outCache[pk.ex.clean] = est2 || await drive(pk.ex, to, 'ground');
+        outCache[pk.ex.clean] = est2 || await withTimeout(drive(pk.ex, to, 'ground'));
+        outFee[pk.ex.clean] = outCache[pk.ex.clean] ? Math.round(outCache[pk.ex.clean].toll || 0) : 0;
       }
-      var mid = await drive(pk.en, pk.ex, 'high');
+      var mid = await withTimeout(drive(pk.en, pk.ex, 'high'));
       var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean];
       if (!ins || !outs || !mid){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' req'); continue; }
       if (ins.km > 85 || outs.km > 85){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' far'); continue; }
@@ -736,9 +819,12 @@ async function run(){
         hour: (ins.min + mid.min + outs.min) / 60,
         toll: Math.round(mid.toll),
         etc: Math.round(mid.toll * 0.95),
-        // 记录两端地面段引擎「顺手带上的收费」，用于判断高德 App 会不会擅自加高速段
-        insToll: Math.round(ins.toll || 0),
-        outsToll: Math.round(outs.toll || 0)
+        // 地面段「最省走法」本身带多少收费（如过江大桥，绕不开的部分）
+        insFee: Math.round(ins.toll || 0),
+        outsFee: Math.round(outs.toll || 0),
+        // 「擅自加高速」提醒开关：默认 0，稍后用「App 默认走法 - 最省走法」的费差覆盖
+        insToll: 0,
+        outsToll: 0
       });
       setBar(.6 + .35 * (p+1)/picks.length);
     }
@@ -760,6 +846,45 @@ async function run(){
     var cheap = rows[0];
     var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
     var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*0.95) };
+
+    // ===== 三段论校验：高德 App 默认导航会不会「擅自把地面段改成高速」=====
+    // 两端地面段同时看两种走法：LEAST_FEE（最省）与 LEAST_TIME（≈App 默认智能推荐）。
+    // 只对比两者的费用差：
+    //   差值 > 0 → App 默认会为省时间擅自上一段收费高速，才提醒「路线偏好选不走高速」；
+    //   差值 = 0 → App 默认就走地面（或这段绕不开收费），不打扰，写「默认导航即可」。
+    // 旧判据只按 LEAST_FEE 的 toll 是否 >0，两头的错都犯：
+    //   地面段本身绕不开收费（过江大桥）时误提醒，App 默认其实不会加；
+    //   地面有免费路但 App 默认走高速省时间时又漏提醒。
+    setStatus('校验高德默认偏好…'); setBar(.965);
+    var checkSet = {}, checkList = [];
+    // 只对最可能被用户点开的前 6 张卡 + 最省/综合最优做校验，
+    // 全量校验会多花十几秒，不值；没校验到的卡按「默认导航即可」保守处理
+    var topRows = rows.slice().sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; }).slice(0, 6);
+    topRows.push(cheap); topRows.push(best);
+    topRows.forEach(function(r){
+      if (!checkSet['i' + r.entry]){ checkSet['i' + r.entry] = 1; checkList.push(['in', r.entry]); }
+      if (!checkSet['o' + r.exit]){ checkSet['o' + r.exit] = 1; checkList.push(['out', r.exit]); }
+    });
+    var fastIn = {}, fastOut = {}, gateById = {};
+    entries.forEach(function(g){ gateById[g.clean] = g; });
+    exits.forEach(function(g){ gateById[g.clean] = g; });
+    for (var ci = 0; ci < checkList.length; ci++){
+      var side = checkList[ci][0], gName = checkList[ci][1], g = gateById[gName];
+      if (!g) continue;
+      var f = (side === 'in')
+        ? await withTimeout(drive(from, g, 'high'))
+        : await withTimeout(drive(g, to, 'high'));
+      if (!f) continue;
+      if (side === 'in') fastIn[gName] = Math.round(f.toll || 0);
+      else fastOut[gName] = Math.round(f.toll || 0);
+      setBar(.965 + .03 * (ci + 1) / checkList.length);
+    }
+    rows.forEach(function(r){
+      if (fastIn[r.entry] !== undefined) r.insToll = Math.max(0, fastIn[r.entry] - (inFee[r.entry] || 0));
+      else r.insToll = 0;   // 网络失败时宁可少提醒一次，也不拿旧判据误伤
+      if (fastOut[r.exit] !== undefined) r.outsToll = Math.max(0, fastOut[r.exit] - (outFee[r.exit] || 0));
+      else r.outsToll = 0;
+    });
 
     // 免费路线（不花钱）对比最省收费方案，两个维度都看：
     // ① 免费不比收费慢 → 收费没有任何理由
@@ -789,7 +914,12 @@ async function run(){
                  stat: { total: all.length, entries: entries.length, exits: exits.length } };
     sortMode = 'default';
     renderView();
-    setStatus('完成'); setBar(1);
+    if (fails.length > picks.length * 0.3){
+      setStatus('完成（' + fails.length + ' 组因网络问题跳过，结果可能不全，可再点一次重算）');
+    } else {
+      setStatus('完成');
+    }
+    setBar(1);
   } catch(e){
     showErr('出错了：' + (e && e.message ? e.message : e));
   } finally {
@@ -839,13 +969,18 @@ function gateLabel(g, role){
 
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
+  // 该段要不要提醒「不走高速」：insToll/outsToll 是「App 默认走法 - 最省走法」的费差，
+  // >0 说明 App 会擅自加高速段；=0 说明默认就走地面（或该段本身有绕不开的收费）
+  function segTxt(kind, tollFlag, feeFlag){
+    if (tollFlag > 0) return '，路线偏好选「不走高速」（不选会多绕一段收费路）';
+    if (feeFlag > 0) return '（这段本身约 ' + feeFlag + ' 元收费绕不开，怎么选都一样）';
+    return '，默认导航即可';
+  }
   if (r.insToll > 0 || r.outsToll > 0){
     var seg = [];
-    seg.push('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」'
-      + (r.insToll > 0 ? '，路线偏好选「不走高速」（不选会多绕一段收费路）' : '，默认导航即可'));
+    seg.push('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」' + segTxt('in', r.insToll, r.insFee));
     seg.push('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速');
-    seg.push('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」'
-      + (r.outsToll > 0 ? '，路线偏好选「不走高速」（不选会多绕一段收费路）' : '，默认导航即可'));
+    seg.push('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」' + segTxt('out', r.outsToll, r.outsFee));
     return '<b>高德照做（分 3 次导航）</b><br>' + seg.join('；<br>');
   }
   return '<b>高德照做（一次导航）</b><br>从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
