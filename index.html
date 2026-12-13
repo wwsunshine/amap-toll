@@ -1231,7 +1231,7 @@ function freeCard(v){
         return '<li><span class="sn">' + (si + 1) + '</span>' + ins
           + '<span class="skm">' + st.km.toFixed(1) + ' km</span></li>';
       }).join('');
-      stepsHtml = '<details class="fsteps"' + (i === 0 ? ' open' : '') + '>'
+      stepsHtml = '<details class="fsteps">'
         + '<summary>路线详情（共 ' + r.steps.length + ' 步）</summary>'
         + '<ol>' + items + '</ol></details>';
     }
