@@ -911,6 +911,15 @@ async function run(){
     var poolRes = await runPool(plan, 8, function(d, total){
       if (d % 4 === 0 || d === total) setBar(.6 + .35 * d / total);
     });
+    // 补漏轮：并发窗口里偶发限流/超时的请求，等池子空了再单独重跑一遍。
+    // 失败重试一次基本全过，代价只有几秒，换结果完整性很值
+    var retryPlan = [];
+    poolRes.forEach(function(res, i){ if (!res) retryPlan.push({ idx: i, t: plan[i] }); });
+    if (retryPlan.length){
+      setStatus('补算 ' + retryPlan.length + ' 个失败请求…');
+      var retryRes = await runPool(retryPlan.map(function(r){ return r.t; }), 3);
+      retryRes.forEach(function(res, j){ if (res) poolRes[retryPlan[j].idx] = res; });
+    }
     poolRes.forEach(function(res, i){
       var t = plan[i];
       if (t.tag === 'in'){ inCache[t.key] = res ? (res.est ? res.v : res) : null; }
@@ -996,6 +1005,12 @@ async function run(){
       }});
     });
     var vRes = await runPool(vPlan, 8, function(d, total){ setBar(.965 + .03 * d / total); });
+    var vRetry = [];
+    vRes.forEach(function(f, i){ if (!f) vRetry.push({ idx: i, t: vPlan[i] }); });
+    if (vRetry.length){
+      var vRetryRes = await runPool(vRetry.map(function(r){ return r.t; }), 3);
+      vRetryRes.forEach(function(f, j){ if (f) vRes[vRetry[j].idx] = f; });
+    }
     vRes.forEach(function(f, i){
       if (!f) return;
       var v = vPlan[i];
