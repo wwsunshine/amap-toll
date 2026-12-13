@@ -620,8 +620,8 @@ function driveFreeList(a, b){
 }
 
 // 轨迹上一个点逆地理出乡镇名，当免费路线的途经点
-function regeoTown(p){
-  return throttle().then(function(){
+function regeoTown(p, skipGap){
+  return (skipGap ? Promise.resolve() : throttle()).then(function(){
     return new Promise(function(resolve){
       var gc = new AMap.Geocoder({});
       gc.getAddress([p.lng, p.lat], function(status, result){
@@ -643,7 +643,7 @@ async function routeTowns(pts){
   var tasks = [];
   for (var i = 1; i <= n; i++){
     var p = pts[Math.floor(pts.length * i / (n + 1))];
-    tasks.push({ fn: function(){ return regeoTown(p); } });
+    tasks.push({ fn: function(){ return regeoTown(p, true); } });
   }
   var res = await runPool(tasks, 3);
   res.forEach(function(name){
@@ -652,9 +652,9 @@ async function routeTowns(pts){
   return towns;
 }
 
-function nearTolls(center, radius){
+function nearTolls(center, radius, skipGap){
   function attempt(left){
-    return throttle().then(function(){
+    return (skipGap ? Promise.resolve() : throttle()).then(function(){
       return new Promise(function(resolve){
         var ps = new AMap.PlaceSearch({
           type: '交通设施服务;收费站', pageSize: 25, pageIndex: 1, extensions: 'base'
@@ -738,9 +738,11 @@ async function run(){
     var free = freeList.length ? freeList[0] : null;
     if (free){
       setStatus('提取免费路线途经点…');
-      for (var fi = 0; fi < Math.min(freeList.length, 6); fi++){
-        freeList[fi].towns = await routeTowns(freeList[fi].pts);
-      }
+      var townTasks = freeList.slice(0, 6).map(function(fr){
+        return { fn: function(){ return routeTowns(fr.pts); } };
+      });
+      var townRes = await runPool(townTasks, 4);
+      townRes.forEach(function(ts, fi){ freeList[fi].towns = ts || []; });
     }
 
     var totalH = straightKm;
@@ -768,8 +770,13 @@ async function run(){
 
     var pool = {};
     var seen = {};
-    for (var i = 0; i < probes.length; i++){
-      var list = await withTimeout(nearTolls(probes[i].c, probes[i].r));
+    // 收费站搜原来逐圈串行（11 圈 × ~1 秒 = 十秒级），改成并发池 + 闸门
+    var probeTasks = probes.map(function(pr){
+      return { c: pr.c, r: pr.r, fn: function(){ return withTimeout(nearTolls(pr.c, pr.r, true)); } };
+    });
+    var probeRes = await runPool(probeTasks, 5, function(d, total){ setBar(.18 + .32 * d / total); });
+    for (var i = 0; i < probeRes.length; i++){
+      var list = probeRes[i] || [];
       for (var j = 0; j < list.length; j++){
         var t = list[j];
         if (t.clean === '收费站') continue;
@@ -780,7 +787,6 @@ async function run(){
         t.toEnd   = haversine(to, t);
         pool[t.clean] = t;
       }
-      setBar(.18 + .32 * (i+1)/probes.length);
     }
 
     var all = Object.keys(pool).map(function(k){ return pool[k]; });
