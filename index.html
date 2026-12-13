@@ -508,16 +508,16 @@ function sampleByDistance(pts, stepKm){
 
 
 // 并发小池：一批最多 n 个任务同时跑，超出排队。JS API 的配额是「每日总量」
-// 而不是「每秒次数」，但服务端会惩罚「同一瞬间 8 个请求齐发」的突发
-// （实测：8 路无间隔齐发 → 第一批全成、之后 40 组全被拒）。
-// 所以这里加一道全局发起闸门：每秒最多发 ~4 个新请求，8 路只负责并发等响应。
-// 旧串行版 61 秒 = 「发一个→等完→再发下一个」；闸门版 = 只管发起节奏、不等完，
-// 86 个请求 4 QPS 只需 ~22 秒全部发出，尾延迟 2~3 秒，总时长约 25 秒。
+// 而不是「每秒次数」，但服务端同样有秒级限流且惩罚「同一瞬间齐发」的突发
+// （实测：8 路无间隔齐发 → 40/48 组被拒；4 QPS 闸门 → 仍有 19/48 组失败）。
+// 校准结论：闸门 350ms（≈2.9 QPS）才是 JS API 的稳定速率，5 路并发只负责
+// 收响应。旧串行版 61 秒 = 「发一个→等完→再发下一个」真实速率只有 ~1.5 QPS；
+// 闸门版只管发起节奏、不等完，97 个请求 2.9 QPS 约 34 秒发完，总时长 ~36 秒。
 async function runPool(tasks, n, onProgress){
-  n = n || 8;
+  n = n || 5;
   var out = new Array(tasks.length);
   var i = 0, done = 0;
-  var gap = 250;   // 全局发起间隔 250ms ≈ 4 QPS（旧串行实测 3.3 QPS 零失败）
+  var gap = 350;   // 全局发起间隔 350ms ≈ 2.9 QPS
   async function worker(){
     while (i < tasks.length){
       var idx = i++;
@@ -550,7 +550,7 @@ function drive(a, b, kind, skipGap){
       ? AMap.DrivingPolicy.LEAST_DISTANCE
       : AMap.DrivingPolicy.LEAST_TIME;
   // 单次失败就丢掉一整条候选会让同一路线两次结果不一样，这里给两次重试
-  // （撞限流是间歇性的，等 700ms 再试基本能过）
+  // （撞限流是间歇性的，等 700ms/1400ms 递增退避再试基本能过）
   function attempt(left){
     return (skipGap ? Promise.resolve() : throttle()).then(function(){
       return new Promise(function(resolve){
@@ -567,7 +567,8 @@ function drive(a, b, kind, skipGap){
               toll: parseFloat(r.tolls || 0) || 0
             });
           } else if (left > 0){
-            setTimeout(function(){ resolve(attempt(left - 1)); }, 700);
+            var delay = (left === 2) ? 700 : 1400;
+            setTimeout(function(){ resolve(attempt(left - 1)); }, delay);
           } else resolve(null);
         });
       });
@@ -860,7 +861,7 @@ async function run(){
       picks: picks.map(function(p){ return p.en.clean + '->' + p.ex.clean; })
     });
 
-    setStatus('精算 ' + picks.length + ' 组…（并发流水线，约 ' + Math.ceil(picks.length*3*250/1000 + 4) + ' 秒）'); setBar(.6);
+    setStatus('精算 ' + picks.length + ' 组…（并发流水线，约 ' + Math.ceil(picks.length*3*350/1000 + 4) + ' 秒）'); setBar(.6);
     var inCache = {}, outCache = {}, inFee = {}, outFee = {}, rows = [], fails = [];
     // 收费站 POI 坐标都落在高速主线中央：离起点/终点很近时（≤6km），
     // 导航引擎常把这段地面路规划成绕上高速再下来（实测朱河收费站→3km外的小学
