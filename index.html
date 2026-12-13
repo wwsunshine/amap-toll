@@ -507,9 +507,34 @@ function sampleByDistance(pts, stepKm){
 }
 
 
+// 并发小池：一批最多 n 个任务同时跑，超出排队。JS API 的配额是「每日总量」
+// 而不是「每秒次数」，串行排队纯属自限——并发才是网页版提速的正道
+// （Web 服务 REST 才有 ~3.5 QPS 的按秒限流，那是电脑版的事）
+async function runPool(tasks, n, onProgress){
+  n = n || 8;
+  var out = new Array(tasks.length);
+  var i = 0, done = 0;
+  async function worker(){
+    while (i < tasks.length){
+      var idx = i++;
+      var t = tasks[idx];
+      var v = null;
+      try { v = await t.fn(); } catch(e){ v = null; }
+      out[idx] = v;
+      done++;
+      if (onProgress) onProgress(done, tasks.length);
+    }
+  }
+  var ws = [];
+  for (var w = 0; w < Math.min(n, tasks.length); w++) ws.push(worker());
+  await Promise.all(ws);
+  return out;
+}
+
 // JS API 没有「不走高速」策略，地面段用 LEAST_FEE 近似（会尽量少上高速）
 // 注意：不能在顶层读 AMap.DrivingPolicy，脚本是异步加载的，那时 AMap 还不存在
-function drive(a, b, kind){
+// skipGap=true 时跳过全局串行节流（给并发池用）
+function drive(a, b, kind, skipGap){
   var policy = (kind === 'ground')
     ? AMap.DrivingPolicy.LEAST_FEE
     : (kind === 'short')
@@ -517,7 +542,7 @@ function drive(a, b, kind){
       : AMap.DrivingPolicy.LEAST_TIME;
   // 单次失败就丢掉一整条候选会让同一路线两次结果不一样，这里给一次重试
   function attempt(left){
-    return throttle().then(function(){
+    return (skipGap ? Promise.resolve() : throttle()).then(function(){
       return new Promise(function(resolve){
         var d = new AMap.Driving({
           policy: policy,
@@ -604,11 +629,15 @@ function regeoTown(p){
 async function routeTowns(pts){
   if (!pts || pts.length < 3) return [];
   var towns = [], seen = {}, n = 2;
+  var tasks = [];
   for (var i = 1; i <= n; i++){
     var p = pts[Math.floor(pts.length * i / (n + 1))];
-    var name = await regeoTown(p);
-    if (name && !seen[name]){ seen[name] = 1; towns.push(name); }
+    tasks.push({ fn: function(){ return regeoTown(p); } });
   }
+  var res = await runPool(tasks, 3);
+  res.forEach(function(name){
+    if (name && !seen[name]){ seen[name] = 1; towns.push(name); }
+  });
   return towns;
 }
 
@@ -821,7 +850,7 @@ async function run(){
       picks: picks.map(function(p){ return p.en.clean + '->' + p.ex.clean; })
     });
 
-    setStatus('精算 ' + picks.length + ' 组…（约 ' + Math.ceil(picks.length*3*QPS_GAP/1000) + ' 秒）'); setBar(.6);
+    setStatus('精算 ' + picks.length + ' 组…（并发 8 路，约 ' + Math.ceil(picks.length*3*QPS_GAP/1000/8) + ' 秒）'); setBar(.6);
     var inCache = {}, outCache = {}, inFee = {}, outFee = {}, rows = [], fails = [];
     // 收费站 POI 坐标都落在高速主线中央：离起点/终点很近时（≤6km），
     // 导航引擎常把这段地面路规划成绕上高速再下来（实测朱河收费站→3km外的小学
@@ -834,20 +863,48 @@ async function run(){
       }
       return null;
     }
+    // ===== 并发提速：把全部路面段/高速段请求一次排进池子，8 路并发 =====
+    // 以前是逐组串行等待（每组 3 个请求 × 300ms 节流），61 秒就是这么来的；
+    // JS API 配额按日算不按秒算，并发不会撞限流（Web 服务 REST 才会）
+    var plan = [], inPending = {}, outPending = {};
+    var mids = new Array(picks.length);
+    for (var p = 0; p < picks.length; p++){
+      (function(pk, p){
+        if (inCache[pk.en.clean] === undefined && !inPending[pk.en.clean]){
+          inPending[pk.en.clean] = 1;
+          plan.push({ tag: 'in', key: pk.en.clean, fn: function(){
+            var est = nearLeg(pk.en, from, 'in');
+            if (est) return Promise.resolve({ est: true, v: est });
+            return withTimeout(drive(from, pk.en, 'ground', true));
+          }});
+        }
+        if (outCache[pk.ex.clean] === undefined && !outPending[pk.ex.clean]){
+          outPending[pk.ex.clean] = 1;
+          plan.push({ tag: 'out', key: pk.ex.clean, fn: function(){
+            var est = nearLeg(pk.ex, to, 'out');
+            if (est) return Promise.resolve({ est: true, v: est });
+            return withTimeout(drive(pk.ex, to, 'ground', true));
+          }});
+        }
+        plan.push({ tag: 'mid', idx: p, fn: function(){
+          return withTimeout(drive(pk.en, pk.ex, 'high', true));
+        }});
+      })(picks[p], p);
+    }
+    var poolRes = await runPool(plan, 8, function(d, total){
+      if (d % 4 === 0 || d === total) setBar(.6 + .35 * d / total);
+    });
+    poolRes.forEach(function(res, i){
+      var t = plan[i];
+      if (t.tag === 'in'){ inCache[t.key] = res ? (res.est ? res.v : res) : null; }
+      else if (t.tag === 'out'){ outCache[t.key] = res ? (res.est ? res.v : res) : null; }
+      else mids[t.idx] = res;
+    });
     for (var p = 0; p < picks.length; p++){
       var pk = picks[p];
-      if (inCache[pk.en.clean] === undefined){
-        var est = nearLeg(pk.en, from, 'in');
-        inCache[pk.en.clean] = est || await withTimeout(drive(from, pk.en, 'ground'));
-        inFee[pk.en.clean] = inCache[pk.en.clean] ? Math.round(inCache[pk.en.clean].toll || 0) : 0;
-      }
-      if (outCache[pk.ex.clean] === undefined){
-        var est2 = nearLeg(pk.ex, to, 'out');
-        outCache[pk.ex.clean] = est2 || await withTimeout(drive(pk.ex, to, 'ground'));
-        outFee[pk.ex.clean] = outCache[pk.ex.clean] ? Math.round(outCache[pk.ex.clean].toll || 0) : 0;
-      }
-      var mid = await withTimeout(drive(pk.en, pk.ex, 'high'));
-      var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean];
+      var ins = inCache[pk.en.clean], outs = outCache[pk.ex.clean], mid = mids[p];
+      inFee[pk.en.clean] = ins ? Math.round(ins.toll || 0) : 0;
+      outFee[pk.ex.clean] = outs ? Math.round(outs.toll || 0) : 0;
       if (!ins || !outs || !mid){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' req'); continue; }
       if (ins.km > 85 || outs.km > 85){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' far'); continue; }
       if (!ins.est && !outs.est && (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20)){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
@@ -910,17 +967,24 @@ async function run(){
     var fastIn = {}, fastOut = {}, gateById = {};
     entries.forEach(function(g){ gateById[g.clean] = g; });
     exits.forEach(function(g){ gateById[g.clean] = g; });
-    for (var ci = 0; ci < checkList.length; ci++){
-      var side = checkList[ci][0], gName = checkList[ci][1], g = gateById[gName];
-      if (!g) continue;
-      var f = (side === 'in')
-        ? await withTimeout(drive(from, g, 'high'))
-        : await withTimeout(drive(g, to, 'high'));
-      if (!f) continue;
-      if (side === 'in') fastIn[gName] = Math.round(f.toll || 0);
-      else fastOut[gName] = Math.round(f.toll || 0);
-      setBar(.965 + .03 * (ci + 1) / checkList.length);
-    }
+    // 校验请求互相独立，同样并发放池
+    var vPlan = [];
+    checkList.forEach(function(c){
+      var side = c[0], gName = c[1], g = gateById[gName];
+      if (!g) return;
+      vPlan.push({ side: side, gName: gName, fn: function(){
+        return (side === 'in')
+          ? withTimeout(drive(from, g, 'high', true))
+          : withTimeout(drive(g, to, 'high', true));
+      }});
+    });
+    var vRes = await runPool(vPlan, 8, function(d, total){ setBar(.965 + .03 * d / total); });
+    vRes.forEach(function(f, i){
+      if (!f) return;
+      var v = vPlan[i];
+      if (v.side === 'in') fastIn[v.gName] = Math.round(f.toll || 0);
+      else fastOut[v.gName] = Math.round(f.toll || 0);
+    });
     rows.forEach(function(r){
       if (fastIn[r.entry] !== undefined) r.insToll = Math.max(0, fastIn[r.entry] - (inFee[r.entry] || 0));
       else r.insToll = 0;   // 网络失败时宁可少提醒一次，也不拿旧判据误伤
