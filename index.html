@@ -139,6 +139,12 @@
     box-shadow:0 4px 14px rgba(0,0,0,.45);
   }
   .fab button:active{transform:scale(.96);color:var(--blue);border-color:var(--blue)}
+  button.ghost{
+    background:transparent;border:1px dashed var(--line);color:var(--dim);
+    padding:7px 14px;font-size:12px;margin:10px auto 0;width:auto;
+    border-radius:999px;display:block;
+  }
+  button.ghost.danger{color:var(--red);border-color:rgba(240,82,82,.55)}
 </style>
 </head>
 <body>
@@ -173,6 +179,7 @@
   </div>
 </div>
 <button id="go">算一下怎么最省</button>
+<button id="clearHist" type="button" class="ghost">清除本机历史</button>
 <div class="bar" id="bar"><i></i></div>
 <div id="status"></div>
 <div id="dbg" style="display:none"></div>
@@ -1167,6 +1174,30 @@ $('loc').addEventListener('click', locateMe);
 // 直达页首 / 页尾：结果列表很长，老人上下翻页不方便
 $('toTop').addEventListener('click', function(){ window.scrollTo({ top: 0, behavior: 'smooth' }); });
 $('toBottom').addEventListener('click', function(){ window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' }); });
+// 清除本机历史：第一次点变红色「再点一次确认清除」，4 秒内再点才真正删，防误触
+var histArmed = false, histTimer = null;
+$('clearHist').addEventListener('click', function(){
+  var btn = $('clearHist');
+  if (!histArmed){
+    histArmed = true;
+    btn.textContent = '再点一次确认清除';
+    btn.classList.add('danger');
+    setStatus('再点一次就会删掉本机全部历史与常用联想，不点则自动取消');
+    clearTimeout(histTimer);
+    histTimer = setTimeout(function(){
+      histArmed = false;
+      btn.textContent = '清除本机历史';
+      btn.classList.remove('danger');
+    }, 4000);
+    return;
+  }
+  clearTimeout(histTimer);
+  try { localStorage.removeItem(HIST_KEY); } catch(e){}
+  histArmed = false;
+  btn.textContent = '清除本机历史';
+  btn.classList.remove('danger');
+  setStatus('本机历史与常用联想已清除');
+});
 // 脚本可能在高德加载完之后才执行，这里补一次，避免联想没绑上
 if (window.__amapReady) initAutoComplete();
 </script>
