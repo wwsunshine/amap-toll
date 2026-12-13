@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -592,11 +592,12 @@ function driveFreeList(a, b){
           if (status === 'complete' && result.routes){
             result.routes.forEach(function(r){
               if ((parseFloat(r.tolls || 0) || 0) > 0) return;   // 只留真 0 元的
-              var pts = [];
+              var pts = [], steps = [];
               (r.steps || []).forEach(function(st){
                 (st.path || []).forEach(function(p){ pts.push({ lng: p.lng, lat: p.lat }); });
+                if (st.road && st.distance) steps.push({ road: st.road, km: st.distance / 1000 });
               });
-              list.push({ km: r.distance / 1000, min: r.time / 60, toll: 0, pts: pts });
+              list.push({ km: r.distance / 1000, min: r.time / 60, toll: 0, pts: pts, steps: steps });
             });
           }
           resolve();
@@ -636,8 +637,37 @@ function regeoTown(p, skipGap){
   });
 }
 
-// 沿免费路线轨迹按里程等分取中间点，逆地理出「经过哪几个地方」
-async function routeTowns(pts){
+// 时长显示成「1小时33分」而不是「1.55小时」
+function fmtDur(h){
+  var m = Math.round(h * 60);
+  if (m < 1) return '不足1分钟';
+  if (m < 60) return m + '分钟';
+  var hh = Math.floor(m / 60), mm = m % 60;
+  if (mm === 0) return hh + '小时';
+  return hh + '小时' + mm + '分';
+}
+
+// 参照高德 App 路线详情给途经点：用 steps 里真实走过的道路名，
+// 按行驶距离取最长的两条主干道，按经过顺序排列。
+// 不用乡镇逆地理：行政区划会误导——兴洪小区→监利的免费线沿 351国道走，
+// 逆地理却把采样点归到 30 公里外朱河镇的辖区，用户照着找会绕远
+async function routeVias(r){
+  var acc = {}, order = [];
+  (r.steps || []).forEach(function(st){
+    var rd = String(st.road || '').trim();
+    if (!rd || /无名|内部道路|人行道|台阶|天桥|地库|环岛|服务区|匝道|立交|交叉口/.test(rd)) return;
+    if (!acc[rd]){ acc[rd] = 0; order.push(rd); }
+    acc[rd] += st.km || 0;
+  });
+  if (order.length < 2) return routeTownsFallback(r.pts);
+  var ranked = order.slice().sort(function(x, y){ return acc[y] - acc[x]; }).slice(0, 2);
+  var out = [];
+  order.forEach(function(rd){ if (ranked.indexOf(rd) >= 0) out.push(rd); });
+  return out;
+}
+
+// 道路名拿不满两条时的兜底：轨迹采样点逆地理乡镇名
+async function routeTownsFallback(pts){
   if (!pts || pts.length < 3) return [];
   var towns = [], seen = {}, n = 2;
   var tasks = [];
@@ -739,7 +769,7 @@ async function run(){
     if (free){
       setStatus('提取免费路线途经点…');
       var townTasks = freeList.slice(0, 6).map(function(fr){
-        return { fn: function(){ return routeTowns(fr.pts); } };
+        return { fn: function(){ return routeVias(fr); } };
       });
       var townRes = await runPool(townTasks, 4);
       townRes.forEach(function(ts, fi){ freeList[fi].towns = ts || []; });
@@ -1144,7 +1174,7 @@ function payCard(r){
   return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + '<div class="price">' + r.toll + '<small>元</small><span class="etc">ETC 约 ' + r.etc + ' 元</span></div></div>'
-    + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span></div>'
+    + '<div class="meta"><span>' + r.km + ' km</span><span>' + fmtDur(r.hour) + '</span></div>'
     + (tag ? '<div class="tags">' + tag + '</div>' : '')
     + why
     + nav
@@ -1155,7 +1185,7 @@ function refCard(r, tagClass){
   return '<div class="card">'
     + '<div class="top"><div class="name">' + r.name + '</div>'
     + '<div class="price" style="color:' + r.color + '">' + r.toll + '<small>元</small></div></div>'
-    + '<div class="meta"><span>' + r.km + ' km</span><span>' + r.hour.toFixed(2) + ' 小时</span><span>' + r.note + '</span></div>'
+    + '<div class="meta"><span>' + r.km + ' km</span><span>' + fmtDur(r.hour) + '</span><span>' + r.note + '</span></div>'
     + (r.tag ? '<div class="tags"><div class="tag ' + (tagClass || 'best') + '">' + r.tag + '</div></div>' : '')
     + '</div>';
 }
@@ -1167,10 +1197,10 @@ function freeCard(v){
   var lines = list.map(function(r, i){
     var towns = r.towns || [];
     var via = towns.length
-      ? '从 <b>' + v.fromName + '</b> 出发 → ' + towns.join(' → ') + '，最后到 <b>' + v.toName + '</b>'
+      ? '从 <b>' + v.fromName + '</b> 出发 → 经 <b>' + towns.join('</b> → 经 <b>') + '</b>，最后到 <b>' + v.toName + '</b>'
       : '从 <b>' + v.fromName + '</b> 直达 <b>' + v.toName + '</b>';
     return '<div class="fline">'
-      + '<div class="fhead">路线' + (i + 1) + '：<span class="fnum">' + Math.round(r.km) + ' km，' + (r.min / 60).toFixed(2) + ' 小时</span>'
+      + '<div class="fhead">路线' + (i + 1) + '：<span class="fnum">' + Math.round(r.km) + ' km，' + fmtDur(r.min / 60) + '</span>'
       + '<span class="fzero">0 元</span></div>'
       + '<div class="fvia">' + via + '</div>'
       + '</div>';
@@ -1255,20 +1285,20 @@ function renderView(){
 
   var summary;
   if (v.freeWins){
-    summary = '建议走 <b>全程不走高速</b>：' + v.free.toll + ' 元 / ' + Math.round(v.free.km) + ' km / ' + (v.free.min/60).toFixed(2) + ' 小时。'
-      + '收费方案里最省的是 <b>' + v.cheap.entry + ' → ' + v.cheap.exit + '</b>（' + v.cheap.toll + ' 元 / ' + v.cheap.hour.toFixed(2) + ' 小时），'
+    summary = '建议走 <b>全程不走高速</b>：' + v.free.toll + ' 元 / ' + Math.round(v.free.km) + ' km / ' + fmtDur(v.free.min/60) + '。'
+      + '收费方案里最省的是 <b>' + v.cheap.entry + ' → ' + v.cheap.exit + '</b>（' + v.cheap.toll + ' 元 / ' + fmtDur(v.cheap.hour) + '），'
       + (fDiffMin <= 0
           ? '花了钱还更慢，没有任何理由上高速。'
           : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + v.cheap.etc + ' 元</b>，折合 <b>' + Math.round(v.payHour) + ' 元/小时</b>，不值。')
       + '免费路线共 <b>' + (v.freeList ? v.freeList.length : 0) + ' 条</b>，见上面绿色卡片，按时间从短到长排好。';
   } else {
-    summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + v.cheap.toll + ' 元 / ' + v.cheap.km + ' km / ' + v.cheap.hour.toFixed(2) + ' 小时<br>'
+    summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + v.cheap.toll + ' 元 / ' + v.cheap.km + ' km / ' + fmtDur(v.cheap.hour) + '<br>'
       + '综合最优（费用 + 时间 × ' + v.rate + ' 元/小时 折算）：<b>' + v.best.entry + ' → ' + v.best.exit + '</b>' + (v.best.entry===v.cheap.entry&&v.best.exit===v.cheap.exit?'（同上）':'') + '<br>'
       + (dMin > 0 && dToll > 0
           ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
           : '直达就是最优，不用绕');
     if (v.free){
-      summary += '<br>不走高速：' + v.free.toll + ' 元 / ' + (v.free.min/60).toFixed(2) + ' 小时'
+      summary += '<br>不走高速：' + v.free.toll + ' 元 / ' + fmtDur(v.free.min/60)
         + (fDiffMin > 0 ? '，比最省方案慢 <b>' + fDiffMin + ' 分钟</b>' : '，比最省方案还快 <b>' + Math.abs(fDiffMin) + ' 分钟</b>');
     }
     summary += '<br><span style="font-size:12px">共扫描 ' + v.stat.total + ' 个收费站（上口 ' + v.stat.entries + ' / 下口 ' + v.stat.exits + '）</span>';
