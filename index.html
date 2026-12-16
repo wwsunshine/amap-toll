@@ -899,6 +899,7 @@ async function run(){
       renderView();
       setStatus('命中本机缓存，秒出（7 天内相同起终点；想重新算可点「清除本机历史」后再算）');
       setBar(1);
+      scrollToResults();
       return;
     }
 
@@ -1241,6 +1242,7 @@ async function run(){
       setStatus('完成');
     }
     setBar(1);
+    scrollToResults();
   } catch(e){
     showErr('出错了：' + (e && e.message ? e.message : e));
   } finally {
@@ -1262,6 +1264,20 @@ function renderSameSpot(base, straightKm){
     + '这个距离上高速等于先绕到城外再折回来，<b>直接开过去就行，过路费 0 元</b>。</div>';
   $('out').innerHTML = html;
   revealOut();
+  scrollToResults();
+}
+
+// 比价完成后自动下滑到结果区顶部（默认排序那一屏），不用自己往下找
+function scrollToResults(){
+  var out = $('out');
+  if (!out || !out.firstElementChild) return;
+  var y = out.getBoundingClientRect().top + window.pageYOffset - 16;
+  if (y < 0) y = 0;
+  try {
+    window.scrollTo({ top: y, behavior: REDUCED ? 'auto' : 'smooth' });
+  } catch(e){
+    window.scrollTo(0, y);
+  }
 }
 
 var lastView = null, sortMode = 'default';
