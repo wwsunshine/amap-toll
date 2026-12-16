@@ -198,16 +198,16 @@
   .foot{padding-top:24px;display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:16px;color:var(--dim)}
   .foot-brand{font-size:14px;line-height:20px;font-weight:600;color:var(--dim2)}
 
-  /* ---------- 悬浮跳转 ---------- */
-  .fab{position:fixed;right:16px;bottom:24px;z-index:60;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+  /* ---------- 悬浮跳转：全透明、只留小箭头，不遮挡结果文字 ---------- */
+  .fab{position:fixed;right:0;bottom:16px;z-index:60;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
   .fab button{
-    display:inline-flex;align-items:center;gap:4px;padding:8px 12px;border-radius:999px;
-    border:1px solid var(--s4);background:rgba(24,24,24,.78);
-    -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
-    color:var(--txt);font-size:14px;line-height:20px;font-weight:600;
-    box-shadow:0 8px 24px rgba(0,0,0,.5);
+    display:inline-flex;align-items:center;justify-content:flex-end;
+    width:44px;height:44px;padding:12px 2px 12px 0;border-radius:999px;
+    border:0;background:transparent;box-shadow:none;
+    color:rgba(255,255,255,.45);
   }
-  .fab button svg{width:16px;height:16px;flex:0 0 auto}
+  .fab button svg{width:20px;height:20px;flex:0 0 auto}
+  .fab button:active:not(:disabled){color:rgba(255,255,255,.9)}
 
   /* ---------- 滚动入场 ---------- */
   .js .reveal{opacity:0;transform:translateY(32px);transition:opacity 700ms var(--ease), transform 700ms var(--ease)}
@@ -220,7 +220,7 @@
     button.ghost.clear.danger:hover{color:var(--red)}
     .sortbar .sort:hover{color:var(--txt)}
     .tips .tip:hover{background:var(--s3)}
-    .fab button:hover{background:var(--s3)}
+    .fab button:hover{color:var(--txt)}
   }
   @media (min-width:600px){
     .hero{padding:64px 0 32px}
@@ -354,11 +354,9 @@ var AMAP_JS_KEY = '72cb1b734d2e0b2800c9e1807220506c';
 <div class="fab">
   <button id="toTop" type="button" aria-label="回到页面顶部">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg>
-    <span>回顶部</span>
   </button>
   <button id="toBottom" type="button" aria-label="跳到页面底部">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
-    <span>去底部</span>
   </button>
 </div>
 
