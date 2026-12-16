@@ -2,205 +2,322 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>高速省钱比价</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>高速省钱比价 · 自动找最优上下口</title>
+<meta name="description" content="输入起点和终点，自动比对沿途收费站的所有上下组合，列出最省钱和综合最优的高速上下口方案，并给出一看就会的高德导航步骤。">
+<meta name="theme-color" content="#000000">
+<meta property="og:type" content="website">
+<meta property="og:title" content="高速省钱比价">
+<meta property="og:description" content="输入起点和终点，自动比对沿途收费站的所有上下组合，列出最省钱和综合最优的高速上下口方案。">
+<meta property="og:url" content="https://wwsunshine.github.io/amap-toll/">
+<meta property="og:image" content="https://wwsunshine.github.io/amap-toll/og.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000000'/%3E%3Cpath d='M20 46h16a9 9 0 0 0 0-18h-8a9 9 0 0 1 0-18h14' fill='none' stroke='%23ffffff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='20' cy='46' r='5' fill='%2334c98b'/%3E%3Ccircle cx='42' cy='10' r='5' fill='%2334c98b'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/manrope@5/index.css">
+<script>document.documentElement.classList.add('js');</script>
 <style>
   :root{
-    --bg:#0d0f14; --card:#161a22; --card2:#1c212c; --line:#272e3b;
-    --txt:#e9ecf2; --dim:#99a3b5; --green:#34c98b; --yellow:#f0b429;
-    --red:#f05252; --blue:#4a8cff;
+    --bg:#000000; --s1:#181818; --s2:#1F1F1F; --s3:#272727; --s4:#313131;
+    --txt:#ffffff; --dim:#9b9b9b; --dim2:#b5b5b5;
+    --blue:#2f6bff; --blue-ink:#7aa7ff; --green:#34c98b; --yellow:#f0b429; --red:#f05252;
+    --ease:cubic-bezier(0.22,1,0.36,1);
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html{-webkit-text-size-adjust:100%}
   body{
     margin:0;background:var(--bg);color:var(--txt);
-    font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
-    padding:16px 14px 44px;
+    font-family:"Manrope Variable","Manrope","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    font-size:16px;line-height:24px;font-weight:400;
+    -webkit-font-smoothing:antialiased;
   }
-  h1{font-size:20px;margin:4px 0 14px;font-weight:700;letter-spacing:.2px}
-  h1 span{font-size:12px;color:var(--dim);font-weight:400;margin-left:6px}
-  .field{margin-bottom:12px}
-  .field label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px}
+  h1,h2,p{margin:0}
+  h1,h2{text-wrap:balance}
+  p{text-wrap:pretty}
+  button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;margin:0;
+    transition:transform 500ms var(--ease), background-color 300ms var(--ease), border-color 300ms var(--ease), color 300ms var(--ease), opacity 300ms var(--ease);}
+  button:active:not(:disabled){transform:scale(.98)}
+  button:focus-visible{outline:2px solid var(--blue-ink);outline-offset:2px}
+  button:disabled{cursor:default}
+  input{font:inherit}
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  .skip{position:absolute;left:16px;top:8px;z-index:100;padding:8px 12px;border-radius:8px;background:var(--txt);color:#000;font-size:14px;line-height:20px;font-weight:600;text-decoration:none;transform:translateY(-200%);transition:transform 500ms var(--ease)}
+  .skip:focus{transform:none}
+  .page{max-width:712px;margin:0 auto;padding:0 16px 96px}
+
+  /* ---------- Hero ---------- */
+  .hero{padding:32px 0 24px}
+  .brand{display:flex;align-items:center;gap:8px;color:var(--dim2)}
+  .brand-icon{color:var(--green);flex:0 0 auto}
+  .brand-name{font-size:14px;line-height:20px;font-weight:600;letter-spacing:.04em}
+  .hero-title{
+    margin-top:16px;max-width:680px;
+    font-size:30px;line-height:36px;font-weight:600;
+    background:linear-gradient(90deg,#FFFFFF 0%,#9B9B9B 100%);
+    -webkit-background-clip:text;background-clip:text;
+    color:transparent;-webkit-text-fill-color:transparent;
+  }
+  .hero-sub{margin-top:12px;max-width:680px;font-size:16px;line-height:24px;color:var(--dim)}
+
+  /* ---------- 比价表单 ---------- */
+  .calc{background:var(--s1);border:1px solid var(--s3);border-radius:24px;padding:16px}
+  .field{margin-bottom:16px}
+  .field label{display:block;margin-bottom:8px;font-size:14px;line-height:20px;font-weight:500;color:var(--dim2)}
   input{
-    width:100%;padding:13px 14px;border-radius:14px;border:1px solid var(--line);
-    background:var(--card);color:var(--txt);font-size:16px;outline:none;
-    transition:border-color .15s, box-shadow .15s;
+    width:100%;padding:12px 16px;border-radius:8px;
+    border:1px solid var(--s4);background:var(--s2);color:var(--txt);
+    font-size:16px;line-height:24px;font-weight:400;outline:none;
+    transition:border-color 300ms var(--ease), box-shadow 300ms var(--ease);
   }
-  input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(74,140,255,.16)}
-  button{
-    width:100%;padding:14px;border:0;border-radius:14px;font-size:17px;font-weight:600;
-    background:var(--blue);color:#fff;margin-top:8px;
-  }
-  button:disabled{background:#232936;color:#5a6472}
-  button:active{transform:scale(.99)}
-  .row{display:flex;gap:10px}
-  .row>*{flex:1}
+  input::placeholder{color:#7a7a7a}
+  input:focus{border-color:var(--blue-ink);box-shadow:0 0 0 3px rgba(122,167,255,.3)}
+  .row{display:flex;gap:16px}
+  .row>*{flex:1;min-width:0}
   .locrow{display:flex;gap:8px;align-items:stretch}
-  .locrow input{flex:1;min-width:0}
-  button.ghost{
-    width:auto;flex:0 0 auto;margin:0;padding:0 14px;font-size:14px;font-weight:500;
-    background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:14px;
+  .locrow .wrap{flex:1;min-width:0}
+  .wrap{position:relative}
+  button.ghost.loc{
+    flex:0 0 auto;display:inline-flex;align-items:center;padding:0 12px;
+    border:1px solid var(--s4);border-radius:8px;background:transparent;
+    color:var(--txt);font-size:14px;line-height:20px;font-weight:600;white-space:nowrap;
   }
-  button.ghost:active{color:var(--txt);border-color:var(--blue)}
-  button.ghost:disabled{color:#4a5160}
-  .wrap{position:relative;flex:1;min-width:0}
-  .wrap input{width:100%}
+  button.ghost.loc:disabled{color:#7a7a7a;border-color:var(--s3)}
+  #go{
+    position:relative;width:100%;margin-top:8px;padding:8px 12px;border-radius:8px;
+    background:var(--blue);color:#ffffff;
+    font-size:18px;line-height:28px;font-weight:600;
+  }
+  #go:disabled{background:var(--s3);color:#7a7a7a}
+  #go:disabled::after{
+    content:"";position:absolute;right:16px;top:50%;width:16px;height:16px;margin-top:-8px;
+    border-radius:999px;border:2px solid rgba(255,255,255,.25);border-top-color:#ffffff;
+    animation:spin 800ms linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  button.ghost.clear{
+    display:block;margin:12px auto 0;padding:8px 12px;border-radius:8px;
+    color:var(--dim2);font-size:14px;line-height:20px;font-weight:600;
+  }
+  button.ghost.clear.danger{color:var(--red)}
+  .form-note{margin-top:16px;font-size:12px;line-height:16px;color:var(--dim);text-align:center}
+
+  /* ---------- 联想下拉 ---------- */
   .tips{
-    position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;
-    background:var(--card);border:1px solid var(--line);border-radius:14px;
-    overflow:hidden;display:none;box-shadow:0 10px 26px rgba(0,0,0,.5);
+    position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:30;
+    background:var(--s2);border:1px solid var(--s4);border-radius:16px;
+    overflow:hidden;display:none;box-shadow:0 16px 40px rgba(0,0,0,.6);
   }
   .tips.on{display:block}
-  .tips .tip{padding:11px 13px;font-size:14px;border-bottom:1px solid var(--line);color:var(--txt)}
+  .tips .tip{padding:12px 16px;font-size:14px;line-height:20px;color:var(--txt);border-bottom:1px solid var(--s3);cursor:pointer}
   .tips .tip:last-child{border-bottom:0}
-  .tips .tip:active{background:#1e2530}
-  .tips .tip span{display:block;font-size:11px;color:var(--dim);margin-top:2px}
-  #status{margin:14px 0 0;font-size:13px;color:var(--dim);min-height:20px}
-  .bar{height:3px;background:var(--line);border-radius:2px;overflow:hidden;margin-top:8px}
-  .bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .25s}
-  .card{
-    background:var(--card);border:1px solid var(--line);border-radius:16px;
-    padding:14px 15px;margin-top:12px;
+  .tips .tip:active{background:var(--s3)}
+  .tips .tip span{display:block;margin-top:2px;font-size:12px;line-height:16px;color:var(--dim)}
+
+  /* ---------- 进度与状态 ---------- */
+  .bar{margin-top:24px;height:4px;border-radius:999px;background:var(--s3);overflow:hidden;opacity:0;transition:opacity 300ms var(--ease)}
+  .bar.on{opacity:1}
+  .bar i{display:block;height:100%;width:100%;background:var(--blue);transform-origin:0 50%;transform:scaleX(0);transition:transform 500ms var(--ease)}
+  #status{margin-top:12px;font-size:14px;line-height:20px;color:var(--dim)}
+  #status:empty{display:none}
+
+  /* ---------- 空状态 ---------- */
+  .empty{
+    margin-top:24px;padding:32px 16px;display:flex;flex-direction:column;align-items:center;gap:8px;
+    background:var(--s1);border:1px solid var(--s3);border-radius:24px;text-align:center;
   }
-  .card.hl{
-    border-color:rgba(52,201,139,.5);
-    background:linear-gradient(180deg, rgba(52,201,139,.06), rgba(52,201,139,0) 55%), var(--card);
+  .empty-icon{color:#6f6f6f}
+  .empty-title{font-size:16px;line-height:24px;font-weight:600;color:var(--txt)}
+  .empty-text{max-width:420px;font-size:14px;line-height:20px;color:var(--dim)}
+
+  /* ---------- 排序切换 ---------- */
+  .sortbar{display:flex;gap:4px;margin-top:24px;padding:4px;background:var(--s1);border:1px solid var(--s3);border-radius:999px}
+  .sortbar .sort{flex:1;padding:12px;border-radius:999px;color:var(--dim);font-size:14px;line-height:20px;font-weight:600}
+  .sortbar .sort.on{background:var(--s4);color:var(--txt)}
+
+  /* ---------- 结果卡片 ---------- */
+  .card{margin-top:16px;padding:16px;border-radius:24px;background:var(--s1);border:1px solid var(--s3)}
+  .card.hl{background:var(--s2);border-color:rgba(52,201,139,.45)}
+  .card.free{border-color:rgba(52,201,139,.45)}
+  .card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+  .card .name{flex:1;min-width:0;font-size:18px;line-height:28px;font-weight:600;color:var(--txt);word-break:break-word}
+  .card .price{
+    flex:0 0 auto;display:flex;align-items:baseline;justify-content:flex-end;flex-wrap:wrap;
+    font-size:30px;line-height:36px;font-weight:600;color:var(--green);
+    font-variant-numeric:tabular-nums;
   }
-  .card.free{
-    border-color:rgba(52,201,139,.45);
-    border-left:3px solid var(--green);
-  }
-  .flist-note{margin-top:10px;font-size:12px;color:var(--dim)}
-  .fline{
-    margin-top:8px;padding:9px 11px;background:var(--card2);
-    border:1px solid var(--line);border-radius:12px;
-  }
-  .fline .fhead{font-size:13px;font-weight:700;color:var(--green);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .card .price small{font-size:14px;line-height:20px;font-weight:500;color:var(--dim);margin-left:2px;white-space:nowrap}
+  .card .price .etc{font-size:12px;line-height:16px;font-weight:500;color:var(--dim);margin-left:8px;white-space:nowrap}
+  .meta{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
+  .meta span{background:var(--s3);border-radius:999px;padding:4px 12px;font-size:12px;line-height:16px;font-weight:500;color:var(--dim2);font-variant-numeric:tabular-nums}
+  .tags{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+  .tag{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--s3);color:var(--dim2);font-size:12px;line-height:16px;font-weight:600}
+  .tag.best{background:rgba(52,201,139,.14);color:var(--green);border:1px solid rgba(52,201,139,.4)}
+  .tag.free{background:rgba(52,201,139,.14);color:var(--green);border:1px solid rgba(52,201,139,.4)}
+  .tag.alt{background:rgba(240,180,41,.14);color:var(--yellow);border:1px solid rgba(240,180,41,.4)}
+  .why{margin-top:12px;padding:12px;border-radius:8px;background:var(--s3);color:var(--dim2);font-size:14px;line-height:20px}
+  .guide-block{margin-top:12px;padding:12px;border-radius:8px;background:var(--s3);border:1px solid rgba(122,167,255,.3);color:var(--txt);font-size:14px;line-height:20px}
+  .guide-block b{color:var(--blue-ink)}
+
+  /* ---------- 免费路线明细 ---------- */
+  .flist-note{margin-top:12px;font-size:12px;line-height:16px;color:var(--dim)}
+  .fline{margin-top:8px;padding:12px;border-radius:8px;background:var(--s3);border:1px solid var(--s4)}
+  .fline .fhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;line-height:20px;font-weight:600;color:var(--green)}
   .fline .fnum{color:var(--txt);font-weight:600}
-  .fline .fzero{font-size:12px;font-weight:700;color:var(--green);background:rgba(52,201,139,.13);border:1px solid rgba(52,201,139,.35);border-radius:999px;padding:1px 8px}
-  .fline .fvia{font-size:13px;color:var(--dim);margin-top:4px;line-height:1.7}
+  .fline .fzero{padding:2px 8px;border-radius:999px;font-size:12px;line-height:16px;font-weight:600;color:var(--green);background:rgba(52,201,139,.14);border:1px solid rgba(52,201,139,.4)}
+  .fline .fvia{margin-top:4px;font-size:14px;line-height:20px;color:var(--dim2)}
   .fline .fvia b{color:var(--txt);font-weight:600}
   .fline .fsteps{margin-top:8px}
-  .fline .fsteps summary{
-    cursor:pointer;font-size:12px;font-weight:600;color:var(--green);
-    padding:6px 0;user-select:none;-webkit-tap-highlight-color:transparent;
-  }
-  .fline .fsteps ol{margin:4px 0 0;padding-left:0;list-style:none;border-top:1px dashed var(--line);padding-top:6px}
-  .fline .fsteps li{
-    font-size:12.5px;color:var(--txt);line-height:1.55;
-    padding:4px 0 4px 30px;position:relative;border-bottom:1px dashed rgba(150,150,150,.15);
-  }
-  .fline .fsteps li:last-child{border-bottom:none}
-  .fline .fsteps .sn{
-    position:absolute;left:0;top:7px;width:20px;height:20px;border-radius:50%;
-    background:rgba(52,201,139,.13);color:var(--green);font-size:11px;font-weight:700;
-    display:flex;align-items:center;justify-content:center;
-  }
-  .fline .fsteps .skm{color:var(--dim);font-size:11px;margin-left:6px;white-space:nowrap}
-  .tag.free{background:rgba(52,201,139,.13);color:var(--green);border-color:rgba(52,201,139,.35)}
-  .card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
-  .card .name{font-weight:600;font-size:16px;line-height:1.45}
-  .card .price{
-    font-size:24px;font-weight:700;color:var(--green);white-space:nowrap;
-    display:flex;align-items:baseline;
-  }
-  .card .price small{font-size:13px;color:var(--dim);font-weight:400;margin-left:2px}
-  .card .price .etc{font-size:12px;color:var(--dim);font-weight:400;margin-left:7px}
-  .meta{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
-  .meta span{
-    background:var(--card2);border:1px solid var(--line);border-radius:999px;
-    padding:3px 10px;font-size:12px;color:var(--dim);
-  }
-  .tags{margin-top:9px;display:flex;gap:6px;flex-wrap:wrap}
-  .tag{
-    display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;
-    background:var(--card2);border:1px solid var(--line);color:var(--dim);
-  }
-  .tag.best{background:rgba(52,201,139,.13);color:var(--green);border-color:rgba(52,201,139,.35)}
-  .tag.alt{background:rgba(240,180,41,.13);color:var(--yellow);border-color:rgba(240,180,41,.35)}
-  .why{
-    font-size:13px;color:var(--dim);margin-top:10px;line-height:1.65;
-    background:var(--card2);border-radius:12px;padding:9px 11px;
-  }
-  .guide-block{
-    margin-top:10px;padding:10px 12px;background:var(--card2);
-    border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:12px;
-    font-size:13px;line-height:1.75;color:var(--txt);
-  }
-  .guide-block b{color:var(--blue)}
-  .summary{
-    background:var(--card);border:1px solid var(--line);border-radius:14px;
-    font-size:14px;color:var(--dim);margin-top:12px;line-height:1.75;padding:12px 14px;
-  }
-  .summary b{color:var(--txt)}
-  .summary.guide{border-left:3px solid var(--blue);background:var(--card2)}
-  .summary.warn{border-left:3px solid var(--yellow);background:var(--card2);font-size:12px}
+  .fline .fsteps summary{display:flex;align-items:center;gap:8px;padding:8px 0;font-size:14px;line-height:20px;font-weight:600;color:var(--green);cursor:pointer;list-style:none;user-select:none}
+  .fline .fsteps summary::-webkit-details-marker{display:none}
+  .fline .fsteps summary::before{content:"";flex:0 0 auto;width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform 500ms var(--ease)}
+  .fline .fsteps[open] summary::before{transform:rotate(45deg)}
+  .fline .fsteps ol{margin:0;padding:8px 0 0;list-style:none;border-top:1px solid var(--s4)}
+  .fline .fsteps li{position:relative;padding:8px 0 8px 32px;font-size:14px;line-height:20px;color:var(--txt);border-bottom:1px solid var(--s4)}
+  .fline .fsteps li:last-child{border-bottom:0;padding-bottom:0}
+  .fline .fsteps .sn{position:absolute;left:0;top:8px;width:20px;height:20px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(52,201,139,.14);color:var(--green);font-size:12px;line-height:16px;font-weight:600}
+  .fline .fsteps .skm{margin-left:8px;font-size:12px;line-height:16px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+
+  /* ---------- 结论与提示 ---------- */
+  .summary{margin-top:16px;padding:16px;border-radius:24px;background:var(--s1);border:1px solid var(--s3);font-size:14px;line-height:20px;color:var(--dim)}
+  .summary b{color:var(--txt);font-weight:600}
+  .summary,.why,.guide-block,.err{text-wrap:pretty}
+  .summary.guide{border-color:rgba(122,167,255,.35)}
+  .summary.guide b{color:var(--blue-ink)}
+  .summary.warn{background:#131209;border-color:rgba(240,180,41,.35);font-size:12px;line-height:16px;color:var(--dim2)}
+  .caption-5{font-size:12px;line-height:16px;font-weight:400}
   .warn{color:var(--yellow)}
-  .err{color:var(--red);font-size:13px;margin-top:12px;white-space:pre-wrap}
-  .sortbar{
-    display:flex;gap:3px;margin:14px 0 2px;padding:3px;
-    background:var(--card2);border:1px solid var(--line);border-radius:12px;
-  }
-  .sortbar .sort{
-    flex:1;margin:0;padding:8px 0;font-size:14px;font-weight:600;
-    background:transparent;border:0;color:var(--dim);border-radius:9px;
-  }
-  .sortbar .sort.on{background:var(--card);color:var(--txt);box-shadow:0 1px 4px rgba(0,0,0,.35)}
-  .fab{
-    position:fixed;right:14px;bottom:26px;z-index:60;
-    display:flex;flex-direction:column;gap:8px;
-  }
+  .err{margin-top:16px;padding:16px;border-radius:16px;border:1px solid rgba(240,82,82,.45);background:var(--s1);color:#ff8f8f;font-size:14px;line-height:20px;white-space:pre-wrap}
+
+  /* ---------- 标语 ---------- */
+  .tagline{padding:64px 0 32px;max-width:680px}
+  .tagline-text{font-size:36px;line-height:40px;font-weight:600;color:var(--txt)}
+  .tagline .w{display:inline-block;transition:color 500ms var(--ease)}
+  .js .tagline .w{color:rgba(255,255,255,.28)}
+  .js .tagline .w.on{color:var(--txt)}
+
+  /* ---------- 页脚 ---------- */
+  .foot{padding-top:24px;display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:16px;color:var(--dim)}
+  .foot-brand{font-size:14px;line-height:20px;font-weight:600;color:var(--dim2)}
+
+  /* ---------- 悬浮跳转 ---------- */
+  .fab{position:fixed;right:16px;bottom:24px;z-index:60;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
   .fab button{
-    width:auto;margin:0;padding:9px 13px;font-size:13px;font-weight:600;
-    border-radius:999px;border:1px solid var(--line);color:var(--txt);
-    background:rgba(28,33,44,.88);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
-    box-shadow:0 4px 14px rgba(0,0,0,.45);
+    display:inline-flex;align-items:center;gap:4px;padding:8px 12px;border-radius:999px;
+    border:1px solid var(--s4);background:rgba(24,24,24,.78);
+    -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+    color:var(--txt);font-size:14px;line-height:20px;font-weight:600;
+    box-shadow:0 8px 24px rgba(0,0,0,.5);
   }
-  .fab button:active{transform:scale(.96);color:var(--blue);border-color:var(--blue)}
-  button.ghost{
-    background:transparent;border:1px dashed var(--line);color:var(--dim);
-    padding:7px 14px;font-size:12px;margin:10px auto 0;width:auto;
-    border-radius:999px;display:block;
+  .fab button svg{width:16px;height:16px;flex:0 0 auto}
+
+  /* ---------- 滚动入场 ---------- */
+  .js .reveal{opacity:0;transform:translateY(32px);transition:opacity 700ms var(--ease), transform 700ms var(--ease)}
+  .js .reveal.in{opacity:1;transform:none}
+
+  @media (hover:hover){
+    button.ghost.loc:hover:not(:disabled){background:var(--s3)}
+    #go:hover:not(:disabled){background:#4a80ff}
+    button.ghost.clear:hover{background:var(--s2);color:var(--txt)}
+    button.ghost.clear.danger:hover{color:var(--red)}
+    .sortbar .sort:hover{color:var(--txt)}
+    .tips .tip:hover{background:var(--s3)}
+    .fab button:hover{background:var(--s3)}
   }
-  button.ghost.danger{color:var(--red);border-color:rgba(240,82,82,.55)}
+  @media (min-width:600px){
+    .hero{padding:64px 0 32px}
+    .hero-title{font-size:48px;line-height:48px}
+    .hero-sub{font-size:18px;line-height:28px}
+    .tagline{padding:80px 0 48px}
+  }
+  @media (prefers-reduced-motion: reduce){
+    .js .reveal{transform:none;transition:opacity 300ms var(--ease)}
+    .js .reveal.in{transform:none}
+    .js .tagline .w{color:var(--txt);transition:none}
+    button, .bar i, input, .fline .fsteps summary::before{transition:none}
+    button:active:not(:disabled){transform:none}
+    #go:disabled::after{animation:none}
+  }
 </style>
 </head>
 <body>
+<a class="skip" href="#calc">跳到比价表单</a>
+<div class="page">
 
-<h1>高速省钱比价 <span>自动找最优上下口</span></h1>
+<header class="hero">
+  <div class="brand">
+    <svg class="brand-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="5.5" cy="18.5" r="2.5"></circle>
+      <circle cx="18.5" cy="5.5" r="2.5"></circle>
+      <path d="M8 18.5h6.5a3.5 3.5 0 0 0 0-7h-5a3.5 3.5 0 0 1 0-7H16"></path>
+    </svg>
+    <span class="brand-name">高速省钱比价</span>
+  </div>
+  <h1 class="hero-title">上哪个口，下哪个口，<br>先算清过路费</h1>
+  <p class="hero-sub">输入起点和终点，自动比对沿途收费站的所有上下组合，把最省钱和综合最优的路线直接摆出来。</p>
+</header>
 
-<div class="field">
-  <label>起点</label>
-  <div class="locrow">
-    <div class="wrap">
-      <input id="from" placeholder="请输入起点地点" value="" autocomplete="off">
-      <div class="tips" id="fromTips"></div>
+<main>
+<section class="calc reveal" id="calc" aria-labelledby="calc-title">
+  <h2 class="sr-only" id="calc-title">路线比价</h2>
+  <form id="goForm" onsubmit="return false">
+    <div class="field">
+      <label for="from">起点</label>
+      <div class="locrow">
+        <div class="wrap">
+          <input id="from" placeholder="请输入起点地点" value="" autocomplete="off">
+          <div class="tips" id="fromTips"></div>
+        </div>
+        <button id="loc" class="ghost loc" type="button">我的位置</button>
+      </div>
     </div>
-    <button id="loc" class="ghost" type="button">我的位置</button>
-  </div>
-</div>
-<div class="field">
-  <label>终点</label>
-  <div class="wrap">
-    <input id="to" placeholder="请输入终点地点" value="" autocomplete="off">
-    <div class="tips" id="toTips"></div>
-  </div>
-</div>
-<div class="row">
-  <div class="field">
-    <label>起点城市</label>
-    <input id="fromCity" placeholder="选填">
-  </div>
-  <div class="field">
-    <label>终点城市</label>
-    <input id="toCity" placeholder="选填">
-  </div>
-</div>
-<button id="go">算一下怎么最省</button>
-<button id="clearHist" type="button" class="ghost">清除本机历史</button>
-<div class="bar" id="bar"><i></i></div>
-<div id="status"></div>
+    <div class="field">
+      <label for="to">终点</label>
+      <div class="wrap">
+        <input id="to" placeholder="请输入终点地点" value="" autocomplete="off">
+        <div class="tips" id="toTips"></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="fromCity">起点城市</label>
+        <input id="fromCity" placeholder="选填">
+      </div>
+      <div class="field">
+        <label for="toCity">终点城市</label>
+        <input id="toCity" placeholder="选填">
+      </div>
+    </div>
+    <button id="go" type="button">算一下怎么最省</button>
+    <button id="clearHist" type="button" class="ghost clear">清除本机历史</button>
+    <p class="form-note">不用注册，算过的记录只留在这台设备的浏览器里。</p>
+  </form>
+</section>
+
+<div class="bar" id="bar" aria-hidden="true"><i></i></div>
+<div id="status" role="status" aria-live="polite"></div>
 <div id="dbg" style="display:none"></div>
-<div id="out"></div>
+<div id="out">
+  <div class="empty">
+    <svg class="empty-icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="5.5" cy="18.5" r="2.5"></circle>
+      <circle cx="18.5" cy="5.5" r="2.5"></circle>
+      <path d="M8 18.5h6.5a3.5 3.5 0 0 0 0-7h-5a3.5 3.5 0 0 1 0-7H16"></path>
+    </svg>
+    <p class="empty-title">还没开始比价</p>
+    <p class="empty-text">填好上面两个地点，点「算一下怎么最省」，这里会按花费从低到高，把能走的上下高速组合都列出来。</p>
+  </div>
+</div>
+
+<section class="tagline" id="tagline" aria-label="上下口换一换，过路费差一截">
+  <p class="tagline-text"><span class="w">上下口</span><span class="w">换一换，</span><br><span class="w">过路费</span><span class="w">差一截。</span></p>
+</section>
+</main>
+
+<footer class="foot">
+  <p class="foot-brand">高速省钱比价</p>
+  <p>路线与收费由高德地图估算，仅供参考，实际以收费站为准。</p>
+  <p>比价记录只保存在这台设备的浏览器里，清除历史后不可恢复。</p>
+</footer>
+</div>
 
 <script>
 // ===== 配置：换成你自己的「Web端(JS API)」Key 和安全密钥 =====
@@ -235,15 +352,26 @@ var AMAP_JS_KEY = '72cb1b734d2e0b2800c9e1807220506c';
 </script>
 
 <div class="fab">
-  <button id="toTop" type="button" aria-label="回到页面顶部">▲ 回顶部</button>
-  <button id="toBottom" type="button" aria-label="跳到页面底部">▼ 去底部</button>
+  <button id="toTop" type="button" aria-label="回到页面顶部">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg>
+    <span>回顶部</span>
+  </button>
+  <button id="toBottom" type="button" aria-label="跳到页面底部">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+    <span>去底部</span>
+  </button>
 </div>
 
 <script>
 var $ = function(id){ return document.getElementById(id); };
 function showErr(m){ $('out').innerHTML = '<div class="err">' + m + '</div>'; }
 function setStatus(m){ $('status').textContent = m || ''; }
-function setBar(p){ $('bar').firstElementChild.style.width = (p*100) + '%'; }
+function setBar(p){
+  var bar = $('bar'), fill = bar.firstElementChild;
+  var v = Math.max(0, Math.min(1, p));
+  fill.style.transform = 'scaleX(' + v + ')';
+  bar.classList.toggle('on', v > 0 && v < 1);
+}
 
 // 所有请求走一个限速队列：高德按「每秒次数」限流，并发多了只会撞限流
 // 实测限流线约 3.2~3.7 QPS（间隔 270~312ms），300ms 贴着上限、留 10% 余量防误伤
@@ -1127,12 +1255,13 @@ function renderSameSpot(base, straightKm){
   var minTxt = Math.round(base.min);
   var html = '<div class="card">'
     + '<div class="top"><div class="name">就在目的地旁边，不用上高速</div>'
-    + '<div class="price" style="color:#2ea44f">0<small>元</small></div></div>'
+    + '<div class="price" style="color:var(--green)">0<small>元</small></div></div>'
     + '<div class="meta"><span>' + kmTxt + ' km</span><span>' + minTxt + ' 分钟</span><span>两点直线 ' + distTxt + '</span></div>'
     + '</div>'
     + '<div class="summary">起终点几乎重合（直线 ' + distTxt + '，开车 ' + kmTxt + ' km / ' + minTxt + ' 分钟）。'
     + '这个距离上高速等于先绕到城外再折回来，<b>直接开过去就行，过路费 0 元</b>。</div>';
   $('out').innerHTML = html;
+  revealOut();
 }
 
 var lastView = null, sortMode = 'default';
@@ -1142,10 +1271,10 @@ function refRows(){
   var v = lastView;
   var freeRow = v.free ? { kind:'free', name:'全程不走高速',
     toll: v.free.toll, etc: v.free.toll, km: Math.round(v.free.km), hour: v.free.min/60,
-    tag: v.freeWins ? '推荐' : '', note: v.free.toll === 0 ? '免费通行' : '免不了费', color: '#2ea44f' } : null;
+    tag: v.freeWins ? '推荐' : '', note: v.free.toll === 0 ? '免费通行' : '免不了费', color: 'var(--green)' } : null;
   var baseRow = { kind:'base', name:'全程直达',
     toll: v.fastBase.toll, etc: v.fastBase.etc, km: v.fastBase.km, hour: v.fastBase.hour,
-    tag: '最快', note: '高速优先', color: '#f0b429' };
+    tag: '最快', note: '高速优先', color: 'var(--yellow)' };
   return { freeRow: freeRow, baseRow: baseRow };
 }
 
@@ -1296,7 +1425,7 @@ function buildOrder(){
   return order;
 }
 
-function renderView(){
+function renderView(skipReveal){
   if (!lastView) return;
   var v = lastView;
   var modes = ['default', 'km', 'time'];
@@ -1338,7 +1467,7 @@ function renderView(){
       summary += '<br>不走高速：' + v.free.toll + ' 元 / ' + fmtDur(v.free.min/60)
         + (fDiffMin > 0 ? '，比最省方案慢 <b>' + fDiffMin + ' 分钟</b>' : '，比最省方案还快 <b>' + Math.abs(fDiffMin) + ' 分钟</b>');
     }
-    summary += '<br><span style="font-size:12px">共扫描 ' + v.stat.total + ' 个收费站（上口 ' + v.stat.entries + ' / 下口 ' + v.stat.exits + '）</span>';
+    summary += '<br><span class="caption-5">共扫描 ' + v.stat.total + ' 个收费站（上口 ' + v.stat.entries + ' / 下口 ' + v.stat.exits + '）</span>';
   }
 
   // 高德 App 复现指引：直接给出照着做的导航步骤，不绕弯
@@ -1351,11 +1480,12 @@ function renderView(){
 
   html += '<div class="summary">' + summary + '</div>'
     + '<div class="summary guide">' + guide + '</div>'
-    + '<div class="summary warn" style="font-size:12px">'
+    + '<div class="summary warn">'
     + '收费为高德估算，与实付有 5~15% 偏差，看相对排序更可靠。手机上算的是精简版（探测点比电脑版少），结论可能少一两条，但最省钱那条通常一致。'
     + '</div>';
 
   $('out').innerHTML = html;
+  if (skipReveal) markShown($('out')); else revealOut();
 
   var btns = document.querySelectorAll('.sort');
   for (var i = 0; i < btns.length; i++){
@@ -1363,7 +1493,7 @@ function renderView(){
       var m = this.getAttribute('data-m');
       if (m === sortMode) return;
       sortMode = m;
-      renderView();
+      renderView(true);
     });
   }
 }
@@ -1399,6 +1529,64 @@ $('clearHist').addEventListener('click', function(){
 });
 // 脚本可能在高德加载完之后才执行，这里补一次，避免联想没绑上
 if (window.__amapReady) initAutoComplete();
+
+// ===== 滚动入场：区块上移 32px 淡入一次，只动 transform / opacity =====
+var REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+var revealIO = null;
+
+function initReveal(root){
+  var els = (root || document).querySelectorAll('.reveal:not(.in)');
+  for (var i = 0; i < els.length; i++){
+    if (REDUCED || typeof IntersectionObserver === 'undefined'){ els[i].classList.add('in'); continue; }
+    if (!revealIO){
+      revealIO = new IntersectionObserver(function(entries){
+        for (var k = 0; k < entries.length; k++){
+          if (entries[k].isIntersecting){
+            entries[k].target.classList.add('in');
+            revealIO.unobserve(entries[k].target);
+          }
+        }
+      }, { rootMargin: '0px 0px -8% 0px', threshold: 0.01 });
+    }
+    revealIO.observe(els[i]);
+  }
+}
+
+// 每次往 #out 写入新结果后：给直接子块加上入场类并开始观察
+function revealOut(){
+  var out = $('out'), kids = out.children;
+  for (var i = 0; i < kids.length; i++) kids[i].classList.add('reveal');
+  initReveal(out);
+}
+
+// 切换排序时不重播入场，直接置为已入场
+function markShown(root){
+  var els = root.querySelectorAll('.reveal');
+  for (var i = 0; i < els.length; i++) els[i].classList.add('in');
+}
+
+// ===== 标语逐词点亮：进入视口后按阅读顺序一个个亮起来 =====
+(function initTagline(){
+  var sec = $('tagline');
+  if (!sec) return;
+  var words = sec.querySelectorAll('.w');
+  function lightAll(){ for (var i = 0; i < words.length; i++) words[i].classList.add('on'); }
+  if (REDUCED || typeof IntersectionObserver === 'undefined'){ lightAll(); return; }
+  var done = false;
+  var io = new IntersectionObserver(function(entries){
+    for (var k = 0; k < entries.length; k++){
+      if (!entries[k].isIntersecting || done) continue;
+      done = true;
+      io.disconnect();
+      for (var i = 0; i < words.length; i++){
+        (function(idx){ setTimeout(function(){ words[idx].classList.add('on'); }, idx * 110); })(i);
+      }
+    }
+  }, { rootMargin: '0px 0px -22% 0px', threshold: 0.2 });
+  io.observe(sec);
+})();
+
+initReveal(document);
 </script>
 </body>
 </html>
