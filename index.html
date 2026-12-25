@@ -223,6 +223,16 @@
   .fline .fsteps li:last-child{border-bottom:0;padding-bottom:0}
   .fline .fsteps .sn{position:absolute;left:0;top:8px;width:20px;height:20px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(52,201,139,.14);color:var(--green);font-size:12px;line-height:16px;font-weight:600}
   .fline .fsteps .skm{margin-left:8px;font-size:12px;line-height:16px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .rsteps{margin-top:8px}
+  .rsteps summary{display:flex;align-items:center;gap:8px;padding:8px 0;font-size:14px;line-height:20px;font-weight:700;color:var(--blue-ink);cursor:pointer;list-style:none;user-select:none}
+  .rsteps summary::-webkit-details-marker{display:none}
+  .rsteps summary::before{content:"";flex:0 0 auto;width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);transition:transform 500ms var(--ease)}
+  .rsteps:not([open]) summary::before{transform:rotate(-45deg)}
+  .rsteps ol{margin:0;padding:8px 0 0;list-style:none;border-top:1px solid var(--s4);max-height:360px;overflow-y:auto}
+  .rsteps li{position:relative;padding:8px 0 8px 32px;font-size:14px;line-height:20px;color:var(--txt);border-bottom:1px solid var(--s4)}
+  .rsteps li:last-child{border-bottom:0;padding-bottom:0}
+  .rsteps .sn{position:absolute;left:0;top:8px;width:20px;height:20px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(122,167,255,.14);color:var(--blue-ink);font-size:12px;line-height:16px;font-weight:700}
+  .rsteps .skm{margin-left:8px;font-size:12px;line-height:16px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
 
   /* ---------- 结论与提示 ---------- */
   .summary{margin-top:16px;padding:16px;border-radius:24px;background:var(--s1);border:1px solid var(--s3);font-size:14px;line-height:20px;color:var(--dim)}
@@ -573,6 +583,24 @@ function applyFeeModel(v){
   return v;
 }
 
+// 旧缓存的直达卡只存了里程/费用，没有逐步指引；命中后静默补一次路线详情并回写缓存。
+var baseDetailPending = {};
+async function ensureBaseDetail(v, from, to, ck){
+  if (!v || !v.fastBase || baseDetailPending[ck]) return;
+  if (v.fastBase.steps && v.fastBase.steps.length) return;
+  baseDetailPending[ck] = 1;
+  try {
+    var b = await withTimeout(driveFull(from, to));
+    if (!b) return;
+    var vias = await routeVias(b);
+    v.fastBase.min = Math.round(b.min);
+    v.fastBase.vias = vias || [];
+    v.fastBase.steps = b.steps || [];
+    if (lastView === v) renderView();
+    saveCache(ck, v);
+  } catch(e) {} finally { delete baseDetailPending[ck]; }
+}
+
 // ===== 历史记录与高频自学习（只存本机，不上传）=====
 var HIST_KEY = 'amap_hist_v1';
 function loadHist(){
@@ -887,11 +915,18 @@ function driveFull(a, b){
         });
         d.search(new AMap.LngLat(a.lng, a.lat), new AMap.LngLat(b.lng, b.lat), function(status, result){
           if (status === 'complete' && result.routes && result.routes.length){
-            var r = result.routes[0], pts = [];
+            var r = result.routes[0], pts = [], steps = [];
             (r.steps || []).forEach(function(st){
               (st.path || []).forEach(function(p){ pts.push({ lng: p.lng, lat: p.lat }); });
+              if (st.distance){
+                steps.push({
+                  ins: String(st.instruction || '').replace(/<[^>]+>/g, '').trim(),
+                  road: String(st.road || '').trim(),
+                  km: st.distance / 1000
+                });
+              }
             });
-            resolve({ km: r.distance / 1000, min: r.time / 60, toll: parseFloat(r.tolls || 0) || 0, pts: pts });
+            resolve({ km: r.distance / 1000, min: r.time / 60, toll: parseFloat(r.tolls || 0) || 0, pts: pts, steps: steps });
           } else if (left > 0){
             setTimeout(function(){ resolve(attempt(left - 1)); }, 350);
           } else resolve(null);
@@ -1179,6 +1214,7 @@ async function run(){
       saveCache(ck, lastView);
       sortMode = 'default';
       renderView();
+      ensureBaseDetail(lastView, from, to, ck);
       setStatus('命中本机缓存，秒出（7 天内相同起终点；想重新算可点「清除本机历史」后再算）');
       setBar(1);
       scrollToResults();
@@ -1196,6 +1232,9 @@ async function run(){
       setStatus('完成'); setBar(1);
       return;
     }
+
+    // 直达卡也要能写清主要走哪几条路；道路名不足时 routeVias 会少量逆地理补乡镇。
+    var baseVias = await routeVias(base);
 
     // 免费路线：把所有 0 元方案全收回来按时间排序，每条再取沿途乡镇名
     setStatus('算免费路线作对比…'); setBar(.13);
@@ -1453,7 +1492,11 @@ async function run(){
 
     var cheap = rows[0];
     var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
-    var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*ETC_RATE) };
+    var fastBase = {
+      entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60,
+      min:Math.round(base.min), toll:Math.round(base.toll), etc:Math.round(base.toll*ETC_RATE),
+      vias:baseVias || [], steps:base.steps || []
+    };
 
     // ===== 三段论校验：高德 App 默认导航会不会「擅自把地面段改成高速」=====
     // 两端地面段同时看两种走法：LEAST_FEE（最省）与 LEAST_TIME（≈App 默认智能推荐）。
@@ -1689,6 +1732,33 @@ function guideStepHtml(text, km, min, fee, label){
   var badges = [legStatHtml(km, min, label), legFeeHtml(fee)].filter(Boolean).join('');
   return '<div class="gstep">' + text + (badges ? '；<span class="badges">' + badges + '</span>' : '') + '</div>';
 }
+
+// 全程直达没有上下口拆分，但同样把高德返回的逐步路线详情展开，避免卡片只剩总价。
+function routeStepsHtml(steps){
+  if (!steps || !steps.length) return '';
+  var items = steps.map(function(st, i){
+    var ins = st.ins || st.road || '继续行驶';
+    var km = (typeof st.km === 'number' && isFinite(st.km))
+      ? '<span class="skm">' + st.km.toFixed(1) + ' km</span>' : '';
+    return '<li><span class="sn">' + (i + 1) + '</span>' + ins + km + '</li>';
+  }).join('');
+  return '<details class="rsteps" open>'
+    + '<summary>路线详情（共 ' + steps.length + ' 步）</summary>'
+    + '<ol>' + items + '</ol></details>';
+}
+
+function directGuideHtml(v){
+  var b = v.fastBase || {};
+  var min = b.min != null ? b.min : Math.round((b.hour || 0) * 60);
+  var via = (b.vias && b.vias.length)
+    ? '<div class="gstep">主要沿 <b>' + b.vias.join(' → ') + '</b> 行驶，具体以高德实时导航为准。</div>'
+    : '';
+  return '<b>高德照做（全程直达）</b>'
+    + guideStepHtml('直接从「' + v.fromName + '」导航到「' + v.toName + '」，按高德推荐（高速优先）行驶', b.km, min, b.toll, '全程')
+    + via
+    + routeStepsHtml(b.steps);
+}
+
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
   // 地面段怎么走的建议，按优先级：
@@ -1791,6 +1861,18 @@ function refCard(r, tagClass){
     + '</div>';
 }
 
+function baseCard(v){
+  var r = refRows().baseRow;
+  if (!r) return '';
+  return '<div class="card">'
+    + '<div class="top"><div class="name">' + r.name + '</div>'
+    + tollPriceHtml(r.toll, r.etc) + '</div>'
+    + '<div class="meta">' + totalMetaHtml(r.km, r.hour) + '<span>' + r.note + '</span></div>'
+    + (r.tag ? '<div class="tags"><div class="tag alt">' + r.tag + '</div></div>' : '')
+    + '<div class="guide-block">' + directGuideHtml(v) + '</div>'
+    + '</div>';
+}
+
 // 免费通行卡：绿色标识一眼可辨，所有 0 元路线按时间短到长列出，
 // 每条写清「里程、时间、经过哪几个地方，最后到终点」，
 // 并像高德 App 的「路线详情」一样附上每一步怎么走的完整指引（第一条默认展开）
@@ -1888,7 +1970,7 @@ function renderView(skipReveal){
   var html = bar;
   order.forEach(function(it){
     if (it.kind === 'free') html += freeCard(v);
-    else if (it.kind === 'base') html += refCard(it, 'alt');
+    else if (it.kind === 'base') html += baseCard(v);
     else html += payCard(it);
   });
 
