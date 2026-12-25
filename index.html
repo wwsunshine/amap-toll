@@ -515,16 +515,24 @@ var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
 
 // 结果缓存：同样的起终点（坐标 4 位小数一致）7 天内直接秒出，不再重跑接口
-// v5：高速主段按真实入口/出口坐标配对，并校验收费里程，避免“出口→入口”被导成平行国道；
-// v4：高速主段按收费里程/高速里程校验；v3：中段高速优先并纳入必经地面/桥费
-var CACHE_KEY = 'amap_result_v5';
-var LEGACY_CACHE_KEYS = ['amap_result_v4', 'amap_result_v3', 'amap_result_v2', 'amap_result_v1'];
+// v6：清理地面段终点吸附收费站产生的 3 米收费里程/1 元噪声；
+// v5：高速主段按真实入口/出口坐标配对并校验收费里程；v4：高速主段异常校验
+var CACHE_KEY = 'amap_result_v6';
+var LEGACY_CACHE_KEYS = ['amap_result_v5', 'amap_result_v4', 'amap_result_v3', 'amap_result_v2', 'amap_result_v1'];
 var ETC_RATE = 0.95;
 // 已明确提示“路线偏好选不走高速”的普通地面段，按用户实际采用的免费走法计费。
 // 高德费用字段偶发把国道入口/匝道估成 1 元；只要存在可避免的费差且不是跨江桥隧，
 // 就不把这段噪声费用计入总价，也不显示 ETC 徽章。跨江/跨海等必经收费仍保留。
-function recommendedLegFee(rawFee, diff, cross){
+function isGroundTollNoise(rawFee, leg, cross){
   var fee = Math.round(+rawFee || 0);
+  if (cross || fee <= 0 || fee > 5 || !leg) return false;
+  // 终点吸附到收费站时，收费里程可能只有 3~40 米，tolls 却给 1 元；这不是实际通行费。
+  var td = Number(leg.tollDistance);
+  return Number.isFinite(td) && td < 100;
+}
+function recommendedLegFee(rawFee, diff, cross, noise){
+  var fee = Math.round(+rawFee || 0);
+  if (!cross && noise) return 0;
   if (!cross && (+diff || 0) > 0) return 0;
   return fee;
 }
@@ -567,8 +575,10 @@ function applyFeeModel(v){
     if (r.outRawFee == null) r.outRawFee = Math.round(r.outsFee || 0);
     r.insToll = Math.round(+r.insToll || 0);
     r.outsToll = Math.round(+r.outsToll || 0);
-    r.insFee = recommendedLegFee(r.insRawFee, r.insToll, r.inCross);
-    r.outsFee = recommendedLegFee(r.outRawFee, r.outsToll, r.outCross);
+    if (r.insNoise == null) r.insNoise = (!r.inCross && r.insRawFee > 0 && r.insRawFee <= 5 && +r.inTollDistance >= 0 && +r.inTollDistance < 100);
+    if (r.outNoise == null) r.outNoise = (!r.outCross && r.outRawFee > 0 && r.outRawFee <= 5 && +r.outTollDistance >= 0 && +r.outTollDistance < 100);
+    r.insFee = recommendedLegFee(r.insRawFee, r.insToll, r.inCross, r.insNoise);
+    r.outsFee = recommendedLegFee(r.outRawFee, r.outsToll, r.outCross, r.outNoise);
     recalcRowMoney(r, rate);
   });
   v.cheap = v.rows.slice().sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; })[0];
@@ -1526,10 +1536,14 @@ async function run(){
       // 跨江识别是费用字段缺失时的兜底；正常情况下二者来自同一条路线，不会双算。
       var inFee = Math.round(ins.toll || (inCross && inCross.toll) || 0);
       var outFee = Math.round(outs.toll || (outCross && outCross.toll) || 0);
+      var inNoise = isGroundTollNoise(inFee, ins, inCross);
+      var outNoise = isGroundTollNoise(outFee, outs, outCross);
+      var inActualFee = recommendedLegFee(inFee, 0, inCross, inNoise);
+      var outActualFee = recommendedLegFee(outFee, 0, outCross, outNoise);
       // 全程最低现金费用 = 高速主段 + 两端最省路线中仍绕不开的费用（含过桥费）。
       // insToll/outsToll 是默认路线相对最省路线的“可避免加价”，只用于导航偏好提示，
       // 不能在这里重复相加；用户按指引选最省走法时不承担那部分加价。
-      var totalFee = midFee + inFee + outFee;
+      var totalFee = midFee + inActualFee + outActualFee;
       rows.push({
         entry: pk.en.clean, exit: pk.ex.clean,
         entryInfo: gateLabel(pk.en, 'in'),
@@ -1541,18 +1555,20 @@ async function run(){
         midKm: Math.round(mid.km * 10) / 10, midMin: Math.round(mid.min),
         outKm: Math.round(outs.km * 10) / 10, outMin: Math.round(outs.min),
         inCross: inCross, outCross: outCross,
+        inTollDistance: Math.round(ins.tollDistance || 0),
+        outTollDistance: Math.round(outs.tollDistance || 0),
+        insNoise: inNoise, outNoise: outNoise,
         midToll: midFee,
         midTollDistance: Math.round(mid.tollDistance || 0),
         midHwyMeters: Math.round(mid.hwyMeters || 0),
         midSuspect: !!mid.midSuspect,
         toll: totalFee,
         etc: Math.round(totalFee * ETC_RATE),
-        // Raw 是引擎估价；Fee 是按导航建议实际采用的费用。费差校验后可能把
-        // “明确选不走高速”的普通地面段调整为 0。
+        // Raw 是引擎估价；Fee 是按导航建议实际采用的费用。费差校验或匝道噪声清理后可能为 0。
         insRawFee: inFee,
         outRawFee: outFee,
-        insFee: recommendedLegFee(inFee, 0, inCross),
-        outsFee: recommendedLegFee(outFee, 0, outCross),
+        insFee: inActualFee,
+        outsFee: outActualFee,
         // 「擅自加高速」提醒开关：默认 0，稍后用「App 默认走法 - 最省走法」的费差覆盖
         insToll: 0,
         outsToll: 0
@@ -1634,8 +1650,8 @@ async function run(){
       else r.outsToll = 0;
       r.insRawFee = (r.insRawFee != null) ? r.insRawFee : inFee[r.entry] || 0;
       r.outRawFee = (r.outRawFee != null) ? r.outRawFee : outFee[r.exit] || 0;
-      r.insFee = recommendedLegFee(r.insRawFee, r.insToll, r.inCross);
-      r.outsFee = recommendedLegFee(r.outRawFee, r.outsToll, r.outCross);
+      r.insFee = recommendedLegFee(r.insRawFee, r.insToll, r.inCross, r.insNoise);
+      r.outsFee = recommendedLegFee(r.outRawFee, r.outsToll, r.outCross, r.outNoise);
       recalcRowMoney(r, HOUR_RATE);
     });
 
@@ -1789,8 +1805,8 @@ function crossAnchor(c){
 }
 
 // 收费站名带清楚「哪条高速的入口/出口」，老人照着输入不会选错。
-// 注意：POI 名里的「入口/出口」是高速主线视角（对驾车人恰好相反），
-// 这里按角色强制改口：上高速的口一律叫「入口」，下高速的口一律叫「出口」。
+// 展示时去掉 POI 原名中的方向后缀，再按当前是上口还是下口统一标注；
+// 算路坐标必须用 gatePoint() 取对应入口/出口点，不能只改名不换坐标。
 function gateLabel(g, role){
   var m = /[\(（]([^)）]+)[\)）]/.exec(g.full || '');
   var info = m ? m[1].replace(/^\s*[A-Za-z]+\d*\s*/, '') : '';
