@@ -505,6 +505,23 @@ var tipStore = { from: [], to: [] };
 var CACHE_KEY = 'amap_result_v3';
 var LEGACY_CACHE_KEYS = ['amap_result_v2', 'amap_result_v1'];
 var ETC_RATE = 0.95;
+// 已明确提示“路线偏好选不走高速”的普通地面段，按用户实际采用的免费走法计费。
+// 高德费用字段偶发把国道入口/匝道估成 1 元；只要存在可避免的费差且不是跨江桥隧，
+// 就不把这段噪声费用计入总价，也不显示 ETC 徽章。跨江/跨海等必经收费仍保留。
+function recommendedLegFee(rawFee, diff, cross){
+  var fee = Math.round(+rawFee || 0);
+  if (!cross && (+diff || 0) > 0) return 0;
+  return fee;
+}
+function recalcRowMoney(r, hourRate){
+  r.midToll = Math.round(+r.midToll || 0);
+  r.insFee = Math.round(+r.insFee || 0);
+  r.outsFee = Math.round(+r.outsFee || 0);
+  r.toll = r.midToll + r.insFee + r.outsFee;
+  r.etc = Math.round(r.toll * ETC_RATE);
+  if (hourRate) r.score = r.toll * ETC_RATE + (+r.hour || 0) * hourRate;
+  return r;
+}
 function cacheKey(from, to){
   function r4(n){ return Math.round(n * 1e4) / 1e4; }
   return r4(from.lng) + ',' + r4(from.lat) + '|' + r4(to.lng) + ',' + r4(to.lat);
@@ -531,12 +548,13 @@ function applyFeeModel(v){
   var rate = v.rate || 30;
   v.rows.forEach(function(r){
     if (r.midToll == null) r.midToll = Math.round(r.toll || 0);
-    r.insFee = Math.round(r.insFee || 0);
-    r.outsFee = Math.round(r.outsFee || 0);
-    r.midToll = Math.round(r.midToll || 0);
-    r.toll = r.midToll + r.insFee + r.outsFee;
-    r.etc = Math.round(r.toll * ETC_RATE);
-    r.score = r.toll * ETC_RATE + (+r.hour || 0) * rate;
+    if (r.insRawFee == null) r.insRawFee = Math.round(r.insFee || 0);
+    if (r.outRawFee == null) r.outRawFee = Math.round(r.outsFee || 0);
+    r.insToll = Math.round(+r.insToll || 0);
+    r.outsToll = Math.round(+r.outsToll || 0);
+    r.insFee = recommendedLegFee(r.insRawFee, r.insToll, r.inCross);
+    r.outsFee = recommendedLegFee(r.outRawFee, r.outsToll, r.outCross);
+    recalcRowMoney(r, rate);
   });
   v.cheap = v.rows.slice().sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; })[0];
   v.best = v.rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
@@ -1402,9 +1420,12 @@ async function run(){
         midToll: midFee,
         toll: totalFee,
         etc: Math.round(totalFee * ETC_RATE),
-        // 地面段「最省走法」本身带多少收费（如过江大桥，绕不开的部分）
-        insFee: inFee,
-        outsFee: outFee,
+        // Raw 是引擎估价；Fee 是按导航建议实际采用的费用。费差校验后可能把
+        // “明确选不走高速”的普通地面段调整为 0。
+        insRawFee: inFee,
+        outRawFee: outFee,
+        insFee: recommendedLegFee(inFee, 0, inCross),
+        outsFee: recommendedLegFee(outFee, 0, outCross),
         // 「擅自加高速」提醒开关：默认 0，稍后用「App 默认走法 - 最省走法」的费差覆盖
         insToll: 0,
         outsToll: 0
@@ -1480,7 +1501,17 @@ async function run(){
       else r.insToll = 0;   // 网络失败时宁可少提醒一次，也不拿旧判据误伤
       if (fastOut[r.exit] !== undefined) r.outsToll = Math.max(0, fastOut[r.exit] - (outFee[r.exit] || 0));
       else r.outsToll = 0;
+      r.insRawFee = (r.insRawFee != null) ? r.insRawFee : inFee[r.entry] || 0;
+      r.outRawFee = (r.outRawFee != null) ? r.outRawFee : outFee[r.exit] || 0;
+      r.insFee = recommendedLegFee(r.insRawFee, r.insToll, r.inCross);
+      r.outsFee = recommendedLegFee(r.outRawFee, r.outsToll, r.outCross);
+      recalcRowMoney(r, HOUR_RATE);
     });
+
+    // 地面费差校验可能把“建议不走高速”的小额噪声费归零，总价/排序需按最终建议重算。
+    rows.sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; });
+    cheap = rows[0];
+    best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
 
     // 免费路线（不花钱）对比最省收费方案，两个维度都看：
     // ① 免费不比收费慢 → 收费没有任何理由
