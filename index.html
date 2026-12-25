@@ -168,11 +168,10 @@
     font-size:30px;line-height:36px;font-weight:600;color:var(--green);
     font-variant-numeric:tabular-nums;
   }
-  .card .price small{font-size:14px;line-height:20px;font-weight:500;color:var(--dim);margin-left:2px;white-space:nowrap}
-  /* 收费卡：ETC 折后价为主视觉（大号绿色），不打折原价降为白色小字 */
+  .card .price small{font-size:inherit;line-height:inherit;font-weight:inherit;color:inherit;margin-left:2px;white-space:nowrap}
+  /* 收费卡：ETC 折后价为主视觉（整行大号绿色），不打折原价降为白色小字 */
   .card .price.price-etc{flex-direction:column;align-items:flex-end;gap:2px}
   .price-etc .etc-big{font-size:30px;line-height:36px;font-weight:700;color:var(--green);white-space:nowrap;font-variant-numeric:tabular-nums}
-  .price-etc .etc-big small{font-size:13px;line-height:18px;font-weight:600;color:var(--green);opacity:.85;margin-left:3px}
   .price-etc .toll-full{font-size:12px;line-height:18px;font-weight:500;color:#ffffff;white-space:nowrap;font-variant-numeric:tabular-nums}
   .price-etc .toll-full .tag-etc{color:var(--dim);margin-right:4px}
   .meta{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
@@ -1614,18 +1613,18 @@ function replayGuide(r, v){
     + '①「' + r.entryInfo + '」（上高速）②「' + r.exitInfo + '」（下高速），顺序别弄反。';
 }
 
-// 收费卡价格：ETC 折后价大号绿色；不打折原价仅在确有差额时以白色小字附在下方。
-// 0 元（免费）或 ETC 无差额时只显示一个主数字，避免重复。
+// 收费卡价格：ETC 折后价整行大号绿色；不打折原价仅在确有差额时以白色小字附在下方。
+// 0 元（免费）或 ETC 无差额时只显示一个主价格，避免重复。
 function tollPriceHtml(toll, etc){
   var full = Math.round(+toll || 0);
   var etcNum = Math.round((etc === undefined || etc === null) ? full : +etc);
   if (full > 0 && full - etcNum > 0){
     return '<div class="price price-etc">'
-      + '<span class="etc-big">' + etcNum + '<small>元 ETC</small></span>'
+      + '<span class="etc-big">ETC ' + etcNum + ' 元</span>'
       + '<span class="toll-full"><span class="tag-etc">高速原价</span>' + full + ' 元</span>'
       + '</div>';
   }
-  return '<div class="price"><span class="etc-big">' + full + '<small>元</small></span></div>';
+  return '<div class="price"><span class="etc-big">' + full + ' 元</span></div>';
 }
 
 function payCard(r){
