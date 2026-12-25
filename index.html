@@ -176,9 +176,15 @@
   .price-etc .toll-full .tag-etc{color:var(--dim);margin-right:4px}
   .meta{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
   .meta span{background:var(--s3);border-radius:999px;padding:4px 12px;font-size:12px;line-height:16px;font-weight:500;color:var(--dim2);font-variant-numeric:tabular-nums}
-  /* 上口地面 / 高速段 / 下口地面 拆分耗时，避免把合计误读成到收费站的时间 */
-  .segmeta{margin-top:8px;font-size:12px;line-height:18px;color:var(--dim);font-variant-numeric:tabular-nums}
-  .segmeta b{color:var(--dim2);font-weight:600}
+  /* 每段导航后的里程/耗时徽章：把三段拆分直接并入操作步骤，不再单列一行 */
+  .guide-block .gstep{margin:6px 0}
+  .guide-block .gstep:first-of-type{margin-top:4px}
+  .stepstat{
+    display:inline-block;margin-left:2px;padding:2px 8px;border-radius:999px;
+    background:rgba(240,180,41,.14);border:1px solid rgba(240,180,41,.42);
+    color:var(--yellow);font-size:13px;line-height:18px;font-weight:800;
+    white-space:nowrap;font-variant-numeric:tabular-nums;
+  }
   .tags{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
   .tag{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--s3);color:var(--dim2);font-size:12px;line-height:16px;font-weight:600}
   .tag.best{background:rgba(52,201,139,.14);color:var(--green);border:1px solid rgba(52,201,139,.4)}
@@ -1575,6 +1581,17 @@ function gateLabel(g, role){
   return g.clean + '（' + (info ? info + '·' : '') + tag + '）';
 }
 
+// 单段里程/耗时徽章，直接挂在对应导航步骤分号后
+function legStatHtml(km, min, label){
+  if (km == null || min == null) return '';
+  var txt = (label ? label + ' ' : '') + Math.round(km * 10) / 10 + ' km / ' + Math.round(min) + ' 分';
+  return '<span class="stepstat">' + txt + '</span>';
+}
+function guideStepHtml(text, km, min, label){
+  var stat = legStatHtml(km, min, label);
+  return '<div class="gstep">' + text + (stat ? '；' + stat : '') + '</div>';
+}
+
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
   // 地面段怎么走的建议，按优先级：
@@ -1603,14 +1620,20 @@ function replayGuide(r, v){
     return '默认导航即可';
   }
   if (r.insToll > 0 || r.outsToll > 0 || r.inCross || r.outCross){
-    var seg = [];
-    seg.push('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」。' + groundAdvice('in'));
-    seg.push('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速');
-    seg.push('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」。' + groundAdvice('out'));
-    return '<b>高德照做（分 3 次导航）</b><br>' + seg.join('；<br>');
+    return '<b>高德照做（分 3 次导航）</b>'
+      + guideStepHtml('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」。' + groundAdvice('in'), r.inKm, r.inMin)
+      + guideStepHtml('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速', r.midKm, r.midMin)
+      + guideStepHtml('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」。' + groundAdvice('out'), r.outKm, r.outMin);
   }
-  return '<b>高德照做（一次导航）</b><br>从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
-    + '①「' + r.entryInfo + '」（上高速）②「' + r.exitInfo + '」（下高速），顺序别弄反。';
+  var stats = [
+    legStatHtml(r.inKm, r.inMin, '上口地面'),
+    legStatHtml(r.midKm, r.midMin, '高速段'),
+    legStatHtml(r.outKm, r.outMin, '下口地面')
+  ].filter(Boolean).join(' ');
+  return '<b>高德照做（一次导航）</b>'
+    + '<div class="gstep">从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
+    + '①「' + r.entryInfo + '」（上高速）②「' + r.exitInfo + '」（下高速），顺序别弄反。'
+    + (stats ? ' ' + stats : '') + '</div>';
 }
 
 // 收费卡价格：ETC 折后价整行大号绿色；不打折原价仅在确有差额时以白色小字附在下方。
@@ -1640,20 +1663,13 @@ function payCard(r){
     var dM = Math.round((v.cheap.hour - r.hour) * 60);
     why = '<div class="why">比收费最省多花 ' + dP + ' 元，快 ' + dM + ' 分钟（折合 ' + Math.round(dP / (dM/60)) + ' 元/小时），按 ' + v.rate + ' 元/小时折算下来综合最优。</div>';
   }
-  // 三段拆分耗时：总时长是「上口地面 + 高速段 + 下口地面」之和，单列一行避免误读
-  var segLine = '';
-  if (r.inKm != null && r.midKm != null && r.outKm != null){
-    segLine = '<div class="segmeta">上口地面 <b>' + r.inKm + ' km / ' + r.inMin + ' 分</b>'
-      + '　·　高速段 <b>' + r.midKm + ' km / ' + r.midMin + ' 分</b>'
-      + '　·　下口地面 <b>' + r.outKm + ' km / ' + r.outMin + ' 分</b></div>';
-  }
+  // 三段里程/耗时已并入下方导航步骤，不再单独渲染 segmeta 行。
   // 高德 App 复现提示：老人版完整步骤，独立行动区块
   var nav = '<div class="guide-block">' + replayGuide(r, v) + '</div>';
   return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + tollPriceHtml(r.toll, r.etc) + '</div>'
     + '<div class="meta"><span>' + r.km + ' km</span><span>' + fmtDur(r.hour) + '</span></div>'
-    + segLine
     + (tag ? '<div class="tags">' + tag + '</div>' : '')
     + why
     + nav
@@ -1799,7 +1815,9 @@ function renderView(skipReveal){
   // 高德 App 复现指引：直接给出照着做的导航步骤，不绕弯
   var guide;
   if (v.freeWins){
-    guide = '<b>高德照做</b>：直接导航「' + v.fromName + '」到「' + v.toName + '」，路线偏好选「不走高速」，全程 0 元。';
+    var freeStat = v.free ? legStatHtml(v.free.km, v.free.min) : '';
+    guide = '<b>高德照做</b>：直接导航「' + v.fromName + '」到「' + v.toName + '」，路线偏好选「不走高速」，全程 0 元'
+      + (freeStat ? '；' + freeStat + '。' : '。');
   } else {
     guide = replayGuide(v.best, v);
   }
