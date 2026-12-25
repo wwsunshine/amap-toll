@@ -1681,14 +1681,10 @@ function legFeeHtml(full){
   var etc = Math.round(full * ETC_RATE);
   return '<span class="legfee">ETC ' + etc + ' 元（高速原价 ' + full + ' 元）</span>';
 }
-function guideStepHtml(text, km, min, fee){
-  var badges = [legStatHtml(km, min), legFeeHtml(fee)].filter(Boolean).join('；');
+function guideStepHtml(text, km, min, fee, label){
+  var badges = [legStatHtml(km, min, label), legFeeHtml(fee)].filter(Boolean).join('；');
   return '<div class="gstep">' + text + (badges ? '；' + badges : '') + '</div>';
 }
-function labeledLegHtml(label, km, min, fee){
-  return [legStatHtml(km, min, label), legFeeHtml(fee)].filter(Boolean).join(' ');
-}
-
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
   // 地面段怎么走的建议，按优先级：
@@ -1723,15 +1719,11 @@ function replayGuide(r, v){
       + guideStepHtml('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速', r.midKm, r.midMin, midFee)
       + guideStepHtml('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」。' + groundAdvice('out'), r.outKm, r.outMin, outFee);
   }
-  var stats = [
-    labeledLegHtml('上口地面', r.inKm, r.inMin, inFee),
-    labeledLegHtml('高速段', r.midKm, r.midMin, midFee),
-    labeledLegHtml('下口地面', r.outKm, r.outMin, outFee)
-  ].filter(Boolean).join(' ');
   return '<b>高德照做（一次导航）</b>'
-    + '<div class="gstep">从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
-    + '①「' + r.entryInfo + '」（上高速）②「' + r.exitInfo + '」（下高速），顺序别弄反。'
-    + (stats ? ' ' + stats : '') + '</div>';
+    + '<div class="gstep">从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点，顺序别弄反：</div>'
+    + guideStepHtml('① 先到「' + r.entryInfo + '」（上高速）', r.inKm, r.inMin, inFee, '上口地面')
+    + guideStepHtml('② 沿高速到「' + r.exitInfo + '」（下高速）', r.midKm, r.midMin, midFee, '高速段')
+    + guideStepHtml('③ 下高速后到「' + v.toName + '」', r.outKm, r.outMin, outFee, '下口地面');
 }
 
 // 卡片顶部的总里程/总时长胶囊；这里的合计是上口地面+高速+下口地面，不是到某个收费站的一段。
