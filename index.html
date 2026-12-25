@@ -515,10 +515,10 @@ var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
 
 // 结果缓存：同样的起终点（坐标 4 位小数一致）7 天内直接秒出，不再重跑接口
-// v4：高速主段按收费里程/高速里程校验，避免引擎偶发选择平行国道却显示 1 元；
-// v3：中段改高速优先策略，总价纳入必经地面/桥费；v2 只有中段高速费且中段可能被规划成免费平行路
-var CACHE_KEY = 'amap_result_v4';
-var LEGACY_CACHE_KEYS = ['amap_result_v3', 'amap_result_v2', 'amap_result_v1'];
+// v5：高速主段按真实入口/出口坐标配对，并校验收费里程，避免“出口→入口”被导成平行国道；
+// v4：高速主段按收费里程/高速里程校验；v3：中段高速优先并纳入必经地面/桥费
+var CACHE_KEY = 'amap_result_v5';
+var LEGACY_CACHE_KEYS = ['amap_result_v4', 'amap_result_v3', 'amap_result_v2', 'amap_result_v1'];
 var ETC_RATE = 0.95;
 // 已明确提示“路线偏好选不走高速”的普通地面段，按用户实际采用的免费走法计费。
 // 高德费用字段偶发把国道入口/匝道估成 1 元；只要存在可避免的费差且不是跨江桥隧，
@@ -1226,7 +1226,13 @@ function nearTolls(center, radius, skipGap){
         ps.searchNearBy('收费站', new AMap.LngLat(center.lng, center.lat), radius, function(status, result){
           if (status === 'complete' && result.poiList && result.poiList.pois){
             resolve(result.poiList.pois.map(function(p){
-              return { name: p.name, full: p.name, clean: p.name.replace(/\s*[\(（].*$/, '').trim(), lng: p.location.lng, lat: p.location.lat };
+              var nm = String(p.name || '');
+              return {
+                name: nm, full: nm,
+                clean: nm.replace(/\s*[\(（].*$/, '').trim(),
+                rawRole: /入口/.test(nm) ? 'in' : (/出口/.test(nm) ? 'out' : ''),
+                lng: p.location.lng, lat: p.location.lat
+              };
             }));
           } else if (left > 0){
             setTimeout(function(){ resolve(attempt(left - 1)); }, 350);
@@ -1340,7 +1346,6 @@ async function run(){
     });
 
     var pool = {};
-    var seen = {};
     // 收费站搜原来逐圈串行（11 圈 × ~1 秒 = 十秒级），改成并发池 + 闸门
     var probeTasks = probes.map(function(pr){
       return { c: pr.c, r: pr.r, fn: function(){ return withTimeout(nearTolls(pr.c, pr.r, true)); } };
@@ -1352,11 +1357,20 @@ async function run(){
         var t = list[j];
         if (t.clean === '收费站') continue;
         if (/养护|大院|管理所|服务区|停车区|广场|办公|宿舍|超限/.test(t.name)) continue;
-        if (seen[t.clean]) continue;
-        seen[t.clean] = 1;
-        t.toStart = haversine(from, t);
-        t.toEnd   = haversine(to, t);
-        pool[t.clean] = t;
+        if (!pool[t.clean]){
+          t.roles = {};
+          pool[t.clean] = t;
+        }
+        var g0 = pool[t.clean];
+        if (t.rawRole && !g0.roles[t.rawRole]){
+          g0.roles[t.rawRole] = { lng: t.lng, lat: t.lat, full: t.full, name: t.name };
+        }
+        // 无明确入口/出口后缀的站点坐标更适合作为默认值；后出现的主点可替换首个匝道点。
+        if (g0.rawRole && !t.rawRole){
+          g0.lng = t.lng; g0.lat = t.lat; g0.full = t.full; g0.name = t.name; g0.rawRole = '';
+        }
+        g0.toStart = haversine(from, g0);
+        g0.toEnd   = haversine(to, g0);
       }
     }
 
@@ -1463,7 +1477,7 @@ async function run(){
           plan.push({ tag: 'in', key: pk.en.clean, fn: function(){
             var est = nearLeg(pk.en, from, 'in');
             if (est) return Promise.resolve({ est: true, v: est });
-            return withTimeout(drive(from, pk.en, 'ground', true, true));
+            return withTimeout(drive(from, gatePoint(pk.en, 'in'), 'ground', true, true));
           }});
         }
         if (outCache[pk.ex.clean] === undefined && !outPending[pk.ex.clean]){
@@ -1471,11 +1485,11 @@ async function run(){
           plan.push({ tag: 'out', key: pk.ex.clean, fn: function(){
             var est = nearLeg(pk.ex, to, 'out');
             if (est) return Promise.resolve({ est: true, v: est });
-            return withTimeout(drive(pk.ex, to, 'ground', true, true));
+            return withTimeout(drive(gatePoint(pk.ex, 'out'), to, 'ground', true, true));
           }});
         }
         plan.push({ tag: 'mid', idx: p, fn: function(){
-          return withTimeout(driveHwySegment(pk.en, pk.ex), 12000);
+          return withTimeout(driveHwySegment(gatePoint(pk.en, 'in'), gatePoint(pk.ex, 'out')), 12000);
         }});
       })(picks[p], p);
     }
@@ -1596,8 +1610,8 @@ async function run(){
       if (!g) return;
       vPlan.push({ side: side, gName: gName, fn: function(){
         return (side === 'in')
-          ? withTimeout(drive(from, g, 'high', true))
-          : withTimeout(drive(g, to, 'high', true));
+          ? withTimeout(drive(from, gatePoint(g, 'in'), 'high', true))
+          : withTimeout(drive(gatePoint(g, 'out'), to, 'high', true));
       }});
     });
     var vRes = await runPool(vPlan, 8, function(d, total){ setBar(.965 + .03 * d / total); });
@@ -1783,6 +1797,15 @@ function gateLabel(g, role){
   info = info.replace(/(入口|出口)[东南西北]*向?/g, '').replace(/[·\s·]+$/, '').trim();
   var tag = (role === 'in') ? '入口' : '出口';
   return g.clean + '（' + (info ? info + '·' : '') + tag + '）';
+}
+// 高速主段必须用“入口匝道 → 出口匝道”的坐标。POI 常把同一收费站的入口、出口
+// 拆成两个点；若拿出口点当起点、入口点当终点，引擎会沿平行国道绕回对面匝道，
+// 实测螺山→白螺会变成 16.5km/1 元，而不是 23.6km/16 元的高速段。
+function gatePoint(g, role){
+  if (g && g.roles && g.roles[role] && g.roles[role].lng != null){
+    return { lng: g.roles[role].lng, lat: g.roles[role].lat };
+  }
+  return { lng: g.lng, lat: g.lat };
 }
 
 // 单段里程/耗时徽章，直接挂在对应导航步骤分号后
