@@ -148,6 +148,9 @@
   .card .price .etc{font-size:12px;line-height:16px;font-weight:500;color:var(--dim);margin-left:8px;white-space:nowrap}
   .meta{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
   .meta span{background:var(--s3);border-radius:999px;padding:4px 12px;font-size:12px;line-height:16px;font-weight:500;color:var(--dim2);font-variant-numeric:tabular-nums}
+  /* 上口地面 / 高速段 / 下口地面 拆分耗时，避免把合计误读成到收费站的时间 */
+  .segmeta{margin-top:8px;font-size:12px;line-height:18px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .segmeta b{color:var(--dim2);font-weight:600}
   .tags{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
   .tag{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--s3);color:var(--dim2);font-size:12px;line-height:16px;font-weight:600}
   .tag.best{background:rgba(52,201,139,.14);color:var(--green);border:1px solid rgba(52,201,139,.4)}
@@ -446,7 +449,8 @@ var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
 
 // 结果缓存：同样的起终点（坐标 4 位小数一致）7 天内直接秒出，不再重跑接口
-var CACHE_KEY = 'amap_result_v1';
+// v2：行结构新增 inKm/midKm/outKm 分段耗时与 inCross/outCross 跨江判定，旧缓存没有这些字段
+var CACHE_KEY = 'amap_result_v2';
 function cacheKey(from, to){
   function r4(n){ return Math.round(n * 1e4) / 1e4; }
   return r4(from.lng) + ',' + r4(from.lat) + '|' + r4(to.lng) + ',' + r4(to.lat);
@@ -686,7 +690,8 @@ async function runPool(tasks, n, onProgress){
 // JS API 没有「不走高速」策略，地面段用 LEAST_FEE 近似（会尽量少上高速）
 // 注意：不能在顶层读 AMap.DrivingPolicy，脚本是异步加载的，那时 AMap 还不存在
 // skipGap=true 时跳过全局串行节流（给并发池用）
-function drive(a, b, kind, skipGap){
+// trace=true 时用 extensions:'all' 取回 steps，提取经过的大桥/轮渡，供跨江通道判定
+function drive(a, b, kind, skipGap, trace){
   var policy = (kind === 'ground')
     ? AMap.DrivingPolicy.LEAST_FEE
     : (kind === 'short')
@@ -699,16 +704,28 @@ function drive(a, b, kind, skipGap){
       return new Promise(function(resolve){
         var d = new AMap.Driving({
           policy: policy,
-          map: null, hideMarkers: true, extensions: 'base'
+          map: null, hideMarkers: true, extensions: trace ? 'all' : 'base'
         });
         d.search(new AMap.LngLat(a.lng, a.lat), new AMap.LngLat(b.lng, b.lat), function(status, result){
           if (status === 'complete' && result.routes && result.routes.length){
             var r = result.routes[0];
-            resolve({
+            var info = {
               km: r.distance / 1000,
               min: r.time / 60,
               toll: parseFloat(r.tolls || 0) || 0
-            });
+            };
+            if (trace){
+              var bridges = {}, ferry = false;
+              (r.steps || []).forEach(function(st){
+                var txt = String(st.instruction || '').replace(/<[^>]+>/g, '') + ' ' + String(st.road || '');
+                var ms = txt.match(/[一-龥A-Za-z0-9]{2,12}?(?:长江大桥|大桥)/g);
+                if (ms) ms.forEach(function(n){ if (n.length >= 3 && !/^(大桥|特大桥)$/.test(n)) bridges[n] = 1; });
+                if (/轮渡|汽渡|渡船|轮渡线/.test(txt)) ferry = true;
+              });
+              info.bridges = Object.keys(bridges);
+              info.ferry = ferry;
+            }
+            resolve(info);
           } else if (left > 0){
             var delay = (left === 2) ? 700 : 1400;
             setTimeout(function(){ resolve(attempt(left - 1)); }, delay);
@@ -1073,7 +1090,7 @@ async function run(){
           plan.push({ tag: 'in', key: pk.en.clean, fn: function(){
             var est = nearLeg(pk.en, from, 'in');
             if (est) return Promise.resolve({ est: true, v: est });
-            return withTimeout(drive(from, pk.en, 'ground', true));
+            return withTimeout(drive(from, pk.en, 'ground', true, true));
           }});
         }
         if (outCache[pk.ex.clean] === undefined && !outPending[pk.ex.clean]){
@@ -1081,7 +1098,7 @@ async function run(){
           plan.push({ tag: 'out', key: pk.ex.clean, fn: function(){
             var est = nearLeg(pk.ex, to, 'out');
             if (est) return Promise.resolve({ est: true, v: est });
-            return withTimeout(drive(pk.ex, to, 'ground', true));
+            return withTimeout(drive(pk.ex, to, 'ground', true, true));
           }});
         }
         plan.push({ tag: 'mid', idx: p, fn: function(){
@@ -1123,6 +1140,11 @@ async function run(){
         exitInfo: gateLabel(pk.ex, 'out'),
         km: Math.round(ins.km + mid.km + outs.km),
         hour: (ins.min + mid.min + outs.min) / 60,
+        // 三段拆开存，卡片上分别展示，避免把合计时长误读成「到收费站」的时间
+        inKm: Math.round(ins.km * 10) / 10, inMin: Math.round(ins.min),
+        midKm: Math.round(mid.km * 10) / 10, midMin: Math.round(mid.min),
+        outKm: Math.round(outs.km * 10) / 10, outMin: Math.round(outs.min),
+        inCross: legCross(ins), outCross: legCross(outs),
         toll: Math.round(mid.toll),
         etc: Math.round(mid.toll * 0.95),
         // 地面段「最省走法」本身带多少收费（如过江大桥，绕不开的部分）
@@ -1292,6 +1314,45 @@ function refRows(){
   return { freeRow: freeRow, baseRow: baseRow };
 }
 
+// 跨江/跨海通道表：费用优先（LEAST_FEE）不是「不走高速」。在「高速桥是主通道、
+// 另有汽车轮渡」的走廊，费用优先仍会走高速桥，只是挑最便宜的入口；此时费差>0
+// 不代表存在免费平行公路，不能笼统让用户在高德 App 里选「不走高速」。
+// 命中表内桥梁时，指引改成「高速桥费用 + 轮渡绕行代价」的真实权衡。
+// anchor* 为地图插件「避开高速」实测锚点，仅在较长接驳段引用；桥边短驳（如白螺本镇）不套用。
+var WATER_CROSS = [
+  {
+    id: 'jingyue',
+    bridgeRe: /荆岳(长江)?大桥/,
+    bridgeName: '荆岳长江大桥',
+    water: '长江',
+    ferryName: '汽车轮渡（轮渡线）',
+    longKm: 35,
+    anchorText: '以朱河小学→巴陵收费站实测为例，轮渡绕行约 122 km、2 小时 30 分（含过江轮渡）'
+  }
+];
+
+// 识别一段地面接驳是否落在已知跨水通道上；返回桥名/费用/轮渡提示，否则 null
+function legCross(leg){
+  if (!leg || !leg.bridges || !leg.bridges.length) return null;
+  var names = leg.bridges.join(' ');
+  for (var i = 0; i < WATER_CROSS.length; i++){
+    var c = WATER_CROSS[i];
+    if (c.bridgeRe.test(names)){
+      return {
+        id: c.id,
+        bridge: c.bridgeName,
+        water: c.water,
+        ferryName: c.ferryName,
+        toll: Math.round(leg.toll || 0),
+        km: Math.round(leg.km),
+        min: Math.round(leg.min),
+        anchor: (leg.km >= c.longKm) ? c.anchorText : ''
+      };
+    }
+  }
+  return null;
+}
+
 // 收费站名带清楚「哪条高速的入口/出口」，老人照着输入不会选错。
 // 注意：POI 名里的「入口/出口」是高速主线视角（对驾车人恰好相反），
 // 这里按角色强制改口：上高速的口一律叫「入口」，下高速的口一律叫「出口」。
@@ -1305,18 +1366,35 @@ function gateLabel(g, role){
 
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
-  // 该段要不要提醒「不走高速」：insToll/outsToll 是「App 默认走法 - 最省走法」的费差，
-  // >0 说明 App 会擅自加高速段；=0 说明默认就走地面（或该段本身有绕不开的收费）
-  function segTxt(kind, tollFlag, feeFlag){
-    if (tollFlag > 0) return '，路线偏好选「不走高速」（不选会多绕一段收费路）';
-    if (feeFlag > 0) return '（这段本身约 ' + feeFlag + ' 元收费绕不开，怎么选都一样）';
-    return '，默认导航即可';
+  // 地面段怎么走的建议，按优先级：
+  // ① 命中跨江/跨海高速桥+轮渡走廊：不能把「费用优先」误当成「不走高速」，
+  //    要把高速桥费用和轮渡绕行代价同时摆给用户；
+  // ② insToll/outsToll 是「App 默认走法 - 最省走法」的费差，>0 说明默认会多走收费路，
+  //    且存在更省的地面走法，才提醒选「不走高速」；
+  // ③ 费差为 0 但费用>0：这段收费绕不开（如必经桥），怎么选都一样。
+  function groundAdvice(side){
+    var c = (side === 'in') ? r.inCross : r.outCross;
+    var diff = (side === 'in') ? r.insToll : r.outsToll;
+    var fee  = (side === 'in') ? r.insFee  : r.outsFee;
+    if (c){
+      var s = '这段要过' + c.water + '，主通道是<b>' + c.bridge + '</b>（高速，最省口径约 ' + c.toll + ' 元）';
+      if (c.anchor){
+        s += '。赶时间就正常导航走高速桥；若坚持选「不走高速」，高德会改走' + c.ferryName
+          + '和地方路，' + c.anchor + '，请按时间权衡，别以为只多几分钟';
+      } else {
+        s += '。若选「不走高速」，可能改走' + c.ferryName + '或地方路、明显绕行，请按时间权衡';
+      }
+      return s;
+    }
+    if (diff > 0) return '路线偏好选「不走高速」（不选会多绕一段收费路）';
+    if (fee > 0) return '这段本身约 ' + fee + ' 元收费绕不开，怎么选都一样';
+    return '默认导航即可';
   }
-  if (r.insToll > 0 || r.outsToll > 0){
+  if (r.insToll > 0 || r.outsToll > 0 || r.inCross || r.outCross){
     var seg = [];
-    seg.push('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」' + segTxt('in', r.insToll, r.insFee));
+    seg.push('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」。' + groundAdvice('in'));
     seg.push('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速');
-    seg.push('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」' + segTxt('out', r.outsToll, r.outsFee));
+    seg.push('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」。' + groundAdvice('out'));
     return '<b>高德照做（分 3 次导航）</b><br>' + seg.join('；<br>');
   }
   return '<b>高德照做（一次导航）</b><br>从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
@@ -1336,12 +1414,20 @@ function payCard(r){
     var dM = Math.round((v.cheap.hour - r.hour) * 60);
     why = '<div class="why">比收费最省多花 ' + dP + ' 元，快 ' + dM + ' 分钟（折合 ' + Math.round(dP / (dM/60)) + ' 元/小时），按 ' + v.rate + ' 元/小时折算下来综合最优。</div>';
   }
+  // 三段拆分耗时：总时长是「上口地面 + 高速段 + 下口地面」之和，单列一行避免误读
+  var segLine = '';
+  if (r.inKm != null && r.midKm != null && r.outKm != null){
+    segLine = '<div class="segmeta">上口地面 <b>' + r.inKm + ' km / ' + r.inMin + ' 分</b>'
+      + '　·　高速段 <b>' + r.midKm + ' km / ' + r.midMin + ' 分</b>'
+      + '　·　下口地面 <b>' + r.outKm + ' km / ' + r.outMin + ' 分</b></div>';
+  }
   // 高德 App 复现提示：老人版完整步骤，独立行动区块
   var nav = '<div class="guide-block">' + replayGuide(r, v) + '</div>';
   return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + '<div class="price">' + r.toll + '<small>元</small><span class="etc">ETC 约 ' + r.etc + ' 元</span></div></div>'
     + '<div class="meta"><span>' + r.km + ' km</span><span>' + fmtDur(r.hour) + '</span></div>'
+    + segLine
     + (tag ? '<div class="tags">' + tag + '</div>' : '')
     + why
     + nav
