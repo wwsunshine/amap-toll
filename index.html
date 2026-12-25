@@ -181,11 +181,16 @@
   /* 每段导航后的里程/耗时徽章：把三段拆分直接并入操作步骤，不再单列一行 */
   .guide-block .gstep{margin:6px 0}
   .guide-block .gstep:first-of-type{margin-top:4px}
-  .stepstat{
+  .stepstat,.legfee{
     display:inline-block;margin-left:2px;padding:2px 8px;border-radius:999px;
-    background:rgba(240,180,41,.14);border:1px solid rgba(240,180,41,.42);
-    color:var(--yellow);font-size:13px;line-height:18px;font-weight:800;
-    white-space:nowrap;font-variant-numeric:tabular-nums;
+    font-size:13px;line-height:18px;font-weight:800;white-space:nowrap;
+    font-variant-numeric:tabular-nums;
+  }
+  .stepstat{
+    background:rgba(240,180,41,.14);border:1px solid rgba(240,180,41,.42);color:var(--yellow);
+  }
+  .legfee{
+    background:rgba(52,201,139,.13);border:1px solid rgba(52,201,139,.42);color:var(--green);
   }
   .tags{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
   .tag{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--s3);color:var(--dim2);font-size:12px;line-height:16px;font-weight:600}
@@ -496,8 +501,10 @@ var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
 
 // 结果缓存：同样的起终点（坐标 4 位小数一致）7 天内直接秒出，不再重跑接口
-// v2：行结构新增 inKm/midKm/outKm 分段耗时与 inCross/outCross 跨江判定，旧缓存没有这些字段
-var CACHE_KEY = 'amap_result_v2';
+// v3：中段改高速优先策略，总价纳入必经地面/桥费；v2 只有中段高速费且中段可能被规划成免费平行路
+var CACHE_KEY = 'amap_result_v3';
+var LEGACY_CACHE_KEYS = ['amap_result_v2', 'amap_result_v1'];
+var ETC_RATE = 0.95;
 function cacheKey(from, to){
   function r4(n){ return Math.round(n * 1e4) / 1e4; }
   return r4(from.lng) + ',' + r4(from.lat) + '|' + r4(to.lng) + ',' + r4(to.lat);
@@ -516,6 +523,32 @@ function saveCache(k, view){
     c[k] = { ts: Date.now(), view: view };
     localStorage.setItem(CACHE_KEY, JSON.stringify(c));
   } catch(e){}
+}
+// v2 旧缓存只把中段 toll 当总价，且没有 midToll。读取时用三段最低费用重算，
+// 并重排 cheap/best/freeWins，避免“桥费 15 + 地面费 3，卡片却显示 0 元”。
+function applyFeeModel(v){
+  if (!v || !Array.isArray(v.rows) || !v.rows.length) return v;
+  var rate = v.rate || 30;
+  v.rows.forEach(function(r){
+    if (r.midToll == null) r.midToll = Math.round(r.toll || 0);
+    r.insFee = Math.round(r.insFee || 0);
+    r.outsFee = Math.round(r.outsFee || 0);
+    r.midToll = Math.round(r.midToll || 0);
+    r.toll = r.midToll + r.insFee + r.outsFee;
+    r.etc = Math.round(r.toll * ETC_RATE);
+    r.score = r.toll * ETC_RATE + (+r.hour || 0) * rate;
+  });
+  v.cheap = v.rows.slice().sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; })[0];
+  v.best = v.rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
+  if (v.free && v.cheap){
+    var freeMin = +v.free.min || 0;
+    var cheapMin = (+v.cheap.hour || 0) * 60;
+    v.payHour = (v.cheap.toll > 0 && freeMin > cheapMin)
+      ? v.cheap.etc / ((freeMin - cheapMin) / 60) : Infinity;
+    v.freeWins = !!(v.free.toll === 0 && v.cheap.toll > 0 &&
+      (freeMin <= cheapMin || v.payHour > rate));
+  }
+  return v;
 }
 
 // ===== 历史记录与高频自学习（只存本机，不上传）=====
@@ -627,20 +660,24 @@ function openTrip(t){
 function migrateTrips(){
   var h = loadHist();
   if (Array.isArray(h.trips)) return;
-  var trips = [];
-  try {
-    var c = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
-    Object.keys(c).forEach(function(k){
-      var item = c[k], v = item && item.view;
-      if (!v || !v.fromName || !v.toName) return;
-      var m = /^([-\d.]+),([-\d.]+)\|([-\d.]+),([-\d.]+)$/.exec(k);
-      if (!m) return;
-      trips.push({
-        ck: k, ts: item.ts || 0, fn: v.fromName, tn: v.toName,
-        flng: +m[1], flat: +m[2], tlng: +m[3], tlat: +m[4]
+  var trips = [], seenCk = {};
+  [CACHE_KEY].concat(LEGACY_CACHE_KEYS).forEach(function(cacheKeyName){
+    try {
+      var c = JSON.parse(localStorage.getItem(cacheKeyName) || '{}');
+      Object.keys(c).forEach(function(k){
+        if (seenCk[k]) return;
+        var item = c[k], v = item && item.view;
+        if (!v || !v.fromName || !v.toName) return;
+        var m = /^([-\d.]+),([-\d.]+)\|([-\d.]+),([-\d.]+)$/.exec(k);
+        if (!m) return;
+        seenCk[k] = 1;
+        trips.push({
+          ck: k, ts: item.ts || 0, fn: v.fromName, tn: v.toName,
+          flng: +m[1], flat: +m[2], tlng: +m[3], tlat: +m[4]
+        });
       });
-    });
-  } catch(e){}
+    } catch(e){}
+  });
   trips.sort(function(a, b){ return b.ts - a.ts; });
   h.trips = trips.slice(0, TRIP_MAX);
   saveHist(h);
@@ -893,11 +930,16 @@ async function runPool(tasks, n, onProgress){
 // skipGap=true 时跳过全局串行节流（给并发池用）
 // trace=true 时用 extensions:'all' 取回 steps，提取经过的大桥/轮渡，供跨江通道判定
 function drive(a, b, kind, skipGap, trace){
+  // JS API 2.0 未在类型声明里列出 34，但实测数字策略可用：高速优先。
+  // 门到门的收费站间主段若用 LEAST_TIME，会被吸附到平行免费路（如巴陵→冷水铺
+  // 14.7km/0 元），与“这段本应走高速”的业务模型不符；主段单独用 hwy=34。
   var policy = (kind === 'ground')
     ? AMap.DrivingPolicy.LEAST_FEE
     : (kind === 'short')
       ? AMap.DrivingPolicy.LEAST_DISTANCE
-      : AMap.DrivingPolicy.LEAST_TIME;
+      : (kind === 'hwy')
+        ? 34
+        : AMap.DrivingPolicy.LEAST_TIME;
   // 单次失败就丢掉一整条候选会让同一路线两次结果不一样，这里给两次重试
   // （撞限流是间歇性的，等 700ms/1400ms 递增退避再试基本能过）
   function attempt(left){
@@ -1111,7 +1153,8 @@ async function run(){
     var ck = cacheKey(from, to);
     var cached = loadCache(ck);
     if (cached){
-      lastView = cached;
+      lastView = applyFeeModel(cached);
+      saveCache(ck, lastView);
       sortMode = 'default';
       renderView();
       setStatus('命中本机缓存，秒出（7 天内相同起终点；想重新算可点「清除本机历史」后再算）');
@@ -1304,7 +1347,7 @@ async function run(){
           }});
         }
         plan.push({ tag: 'mid', idx: p, fn: function(){
-          return withTimeout(drive(pk.en, pk.ex, 'high', true));
+          return withTimeout(drive(pk.en, pk.ex, 'hwy', true, true));
         }});
       })(picks[p], p);
     }
@@ -1336,6 +1379,15 @@ async function run(){
       if (!ins.est && !outs.est && (ins.km > pk.en.toStart*3+20 || outs.km > pk.ex.toEnd*3+20)){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
       if (ins.est && ins.km > pk.en.toStart*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
       if (outs.est && outs.km > pk.ex.toEnd*3+20){ fails.push(pk.en.clean + '>' + pk.ex.clean + ' rate'); continue; }
+      var inCross = legCross(ins), outCross = legCross(outs);
+      var midFee = Math.round(mid.toll || 0);
+      // 跨江识别是费用字段缺失时的兜底；正常情况下二者来自同一条路线，不会双算。
+      var inFee = Math.round(ins.toll || (inCross && inCross.toll) || 0);
+      var outFee = Math.round(outs.toll || (outCross && outCross.toll) || 0);
+      // 全程最低现金费用 = 高速主段 + 两端最省路线中仍绕不开的费用（含过桥费）。
+      // insToll/outsToll 是默认路线相对最省路线的“可避免加价”，只用于导航偏好提示，
+      // 不能在这里重复相加；用户按指引选最省走法时不承担那部分加价。
+      var totalFee = midFee + inFee + outFee;
       rows.push({
         entry: pk.en.clean, exit: pk.ex.clean,
         entryInfo: gateLabel(pk.en, 'in'),
@@ -1346,12 +1398,13 @@ async function run(){
         inKm: Math.round(ins.km * 10) / 10, inMin: Math.round(ins.min),
         midKm: Math.round(mid.km * 10) / 10, midMin: Math.round(mid.min),
         outKm: Math.round(outs.km * 10) / 10, outMin: Math.round(outs.min),
-        inCross: legCross(ins), outCross: legCross(outs),
-        toll: Math.round(mid.toll),
-        etc: Math.round(mid.toll * 0.95),
+        inCross: inCross, outCross: outCross,
+        midToll: midFee,
+        toll: totalFee,
+        etc: Math.round(totalFee * ETC_RATE),
         // 地面段「最省走法」本身带多少收费（如过江大桥，绕不开的部分）
-        insFee: Math.round(ins.toll || 0),
-        outsFee: Math.round(outs.toll || 0),
+        insFee: inFee,
+        outsFee: outFee,
         // 「擅自加高速」提醒开关：默认 0，稍后用「App 默认走法 - 最省走法」的费差覆盖
         insToll: 0,
         outsToll: 0
@@ -1370,12 +1423,12 @@ async function run(){
 
     // 得分用精确 ETC 值（toll×0.95）算，不能取整：
     // 石首线瞿家湾→汪桥 29×0.95=27.55 与万全→汪桥 35×0.95=33.25 只差 0.3 分，取整会翻转结果
-    rows.forEach(function(r){ r.score = r.toll * 0.95 + r.hour * HOUR_RATE; });
+    rows.forEach(function(r){ r.score = r.toll * ETC_RATE + r.hour * HOUR_RATE; });
     rows.sort(function(a,b){ return a.etc-b.etc || a.hour-b.hour; });
 
     var cheap = rows[0];
     var best = rows.slice().sort(function(a,b){ return a.score-b.score; })[0];
-    var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*0.95) };
+    var fastBase = { entry:'全程直达', exit:'不刻意择口', km:Math.round(base.km), hour:base.min/60, toll:Math.round(base.toll), etc:Math.round(base.toll*ETC_RATE) };
 
     // ===== 三段论校验：高德 App 默认导航会不会「擅自把地面段改成高速」=====
     // 两端地面段同时看两种走法：LEAST_FEE（最省）与 LEAST_TIME（≈App 默认智能推荐）。
@@ -1455,6 +1508,7 @@ async function run(){
                  free: free, freeList: freeList, freeWins: freeWins, payHour: payHour, rate: HOUR_RATE,
                  fromName: from.name, toName: to.name,
                  stat: { total: all.length, entries: entries.length, exits: exits.length } };
+    applyFeeModel(lastView);
     saveCache(ck, lastView);
     sortMode = 'default';
     renderView();
@@ -1589,48 +1643,59 @@ function legStatHtml(km, min, label){
   var txt = (label ? label + ' ' : '') + Math.round(km * 10) / 10 + ' km / ' + Math.round(min) + ' 分';
   return '<span class="stepstat">' + txt + '</span>';
 }
-function guideStepHtml(text, km, min, label){
-  var stat = legStatHtml(km, min, label);
-  return '<div class="gstep">' + text + (stat ? '；' + stat : '') + '</div>';
+// 单段实际会发生的费用：ETC 折后价 + 高速原价。0 元不显示，避免噪声。
+function legFeeHtml(full){
+  full = Math.round(+full || 0);
+  if (full <= 0) return '';
+  var etc = Math.round(full * ETC_RATE);
+  return '<span class="legfee">ETC ' + etc + ' 元（高速原价 ' + full + ' 元）</span>';
+}
+function guideStepHtml(text, km, min, fee){
+  var badges = [legStatHtml(km, min), legFeeHtml(fee)].filter(Boolean).join('；');
+  return '<div class="gstep">' + text + (badges ? '；' + badges : '') + '</div>';
+}
+function labeledLegHtml(label, km, min, fee){
+  return [legStatHtml(km, min, label), legFeeHtml(fee)].filter(Boolean).join(' ');
 }
 
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
   // 地面段怎么走的建议，按优先级：
-  // ① 命中跨江/跨海高速桥+轮渡走廊：不能把「费用优先」误当成「不走高速」，
-  //    要把高速桥费用和轮渡绕行代价同时摆给用户；
+  // ① 命中跨江/跨海高速桥+轮渡走廊：默认推荐高速桥，轮渡只作为愿意长时间绕行时的备选；
   // ② insToll/outsToll 是「App 默认走法 - 最省走法」的费差，>0 说明默认会多走收费路，
   //    且存在更省的地面走法，才提醒选「不走高速」；
-  // ③ 费差为 0 但费用>0：这段收费绕不开（如必经桥），怎么选都一样。
+  // ③ 费差为 0 但最低费用>0：这段收费绕不开（如必经桥），怎么选都一样。
   function groundAdvice(side){
     var c = (side === 'in') ? r.inCross : r.outCross;
     var diff = (side === 'in') ? r.insToll : r.outsToll;
     var fee  = (side === 'in') ? r.insFee  : r.outsFee;
     if (c){
       var anchor = crossAnchor(c);
-      var s = '这段要过' + c.water + '，主通道是<b>' + c.bridge + '</b>（高速，最省口径约 ' + c.toll + ' 元）';
+      var s = '这段要过' + c.water + '，通常直接走<b>' + c.bridge + '</b>高速桥';
       if (anchor){
-        s += '。赶时间建议正常导航走高速桥；若坚持选「不走高速」，会绕到' + c.ferryName
-          + '和地方路；' + anchor + '，请按时间权衡，别以为只多几分钟';
+        s += '；汽渡和地方路只适合明确想省过桥费、且愿意接受长时间绕行的情况（' + anchor + '），日常按高速导航即可';
       } else {
-        s += '。若选「不走高速」，可能改走' + c.ferryName + '或地方路、明显绕行，请按时间权衡';
+        s += '；若刻意选「不走高速」，可能改走' + c.ferryName + '或地方路并明显绕行';
       }
       return s;
     }
     if (diff > 0) return '路线偏好选「不走高速」（不选会多绕一段收费路）';
-    if (fee > 0) return '这段本身约 ' + fee + ' 元收费绕不开，怎么选都一样';
+    if (fee > 0) return '这段收费绕不开，按正常导航走即可';
     return '默认导航即可';
   }
-  if (r.insToll > 0 || r.outsToll > 0 || r.inCross || r.outCross){
+  var midFee = (r.midToll != null) ? r.midToll : r.toll;
+  var inFee = r.insFee || (r.inCross && r.inCross.toll) || 0;
+  var outFee = r.outsFee || (r.outCross && r.outCross.toll) || 0;
+  if (r.insToll > 0 || r.outsToll > 0 || r.inCross || r.outCross || inFee > 0 || outFee > 0){
     return '<b>高德照做（分 3 次导航）</b>'
-      + guideStepHtml('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」。' + groundAdvice('in'), r.inKm, r.inMin)
-      + guideStepHtml('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速', r.midKm, r.midMin)
-      + guideStepHtml('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」。' + groundAdvice('out'), r.outKm, r.outMin);
+      + guideStepHtml('第1次：从「' + v.fromName + '」导航到「' + r.entryInfo + '」。' + groundAdvice('in'), r.inKm, r.inMin, inFee)
+      + guideStepHtml('第2次：从「' + r.entryInfo + '」导航到「' + r.exitInfo + '」，正常走高速', r.midKm, r.midMin, midFee)
+      + guideStepHtml('第3次：从「' + r.exitInfo + '」导航到「' + v.toName + '」。' + groundAdvice('out'), r.outKm, r.outMin, outFee);
   }
   var stats = [
-    legStatHtml(r.inKm, r.inMin, '上口地面'),
-    legStatHtml(r.midKm, r.midMin, '高速段'),
-    legStatHtml(r.outKm, r.outMin, '下口地面')
+    labeledLegHtml('上口地面', r.inKm, r.inMin, inFee),
+    labeledLegHtml('高速段', r.midKm, r.midMin, midFee),
+    labeledLegHtml('下口地面', r.outKm, r.outMin, outFee)
   ].filter(Boolean).join(' ');
   return '<b>高德照做（一次导航）</b>'
     + '<div class="gstep">从「' + v.fromName + '」到「' + v.toName + '」，中途依次添加 2 个途经点：'
@@ -1642,6 +1707,12 @@ function replayGuide(r, v){
 function totalMetaHtml(km, hour){
   return '<span><i class="mlabel">总里程</i><b class="mval">' + km + ' km</b></span>'
     + '<span><i class="mlabel">总时长</i><b class="mval">' + fmtDur(hour) + '</b></span>';
+}
+
+// 摘要里的一行费用文案，与步骤徽章保持同一口径。
+function feeText(r){
+  if (!r) return '';
+  return 'ETC ' + Math.round(+r.etc || 0) + ' 元（高速原价 ' + Math.round(+r.toll || 0) + ' 元）';
 }
 
 // 收费卡价格：ETC 折后价整行大号绿色；不打折原价仅在确有差额时以白色小字附在下方。
@@ -1802,13 +1873,13 @@ function renderView(skipReveal){
   var summary;
   if (v.freeWins){
     summary = '建议走 <b>全程不走高速</b>：' + v.free.toll + ' 元 / ' + Math.round(v.free.km) + ' km / ' + fmtDur(v.free.min/60) + '。'
-      + '收费方案里最省的是 <b>' + v.cheap.entry + ' → ' + v.cheap.exit + '</b>（' + v.cheap.toll + ' 元 / ' + fmtDur(v.cheap.hour) + '），'
+      + '收费方案里最省的是 <b>' + v.cheap.entry + ' → ' + v.cheap.exit + '</b>（' + feeText(v.cheap) + ' / ' + fmtDur(v.cheap.hour) + '），'
       + (fDiffMin <= 0
           ? '花了钱还更慢，没有任何理由上高速。'
           : '只快 <b>' + fDiffMin + ' 分钟</b>，却要多花 <b>' + v.cheap.etc + ' 元</b>，折合 <b>' + Math.round(v.payHour) + ' 元/小时</b>，不值。')
       + '免费路线共 <b>' + (v.freeList ? v.freeList.length : 0) + ' 条</b>，见上面绿色卡片，按时间从短到长排好。';
   } else {
-    summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + v.cheap.toll + ' 元 / ' + v.cheap.km + ' km / ' + fmtDur(v.cheap.hour) + '<br>'
+    summary = '最省钱：<b>' + v.cheap.entry + ' 上 → ' + v.cheap.exit + ' 下</b>，' + feeText(v.cheap) + ' / ' + v.cheap.km + ' km / ' + fmtDur(v.cheap.hour) + '<br>'
       + '综合最优（费用 + 时间 × ' + v.rate + ' 元/小时 折算）：<b>' + v.best.entry + ' → ' + v.best.exit + '</b>' + (v.best.entry===v.cheap.entry&&v.best.exit===v.cheap.exit?'（同上）':'') + '<br>'
       + (dMin > 0 && dToll > 0
           ? '比直达省 <b>' + dToll + ' 元</b>，多花 <b>' + dMin + ' 分钟</b>，折合 <b>' + perHour + ' 元/小时</b>'
