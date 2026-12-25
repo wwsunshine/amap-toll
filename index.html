@@ -192,6 +192,10 @@
   .legfee{
     background:rgba(52,201,139,.13);border:1px solid rgba(52,201,139,.42);color:var(--green);
   }
+  .badges{
+    display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:4px;vertical-align:middle;
+  }
+  .badges .stepstat,.badges .legfee{margin:0;}
   .tags{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
   .tag{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--s3);color:var(--dim2);font-size:12px;line-height:16px;font-weight:600}
   .tag.best{background:rgba(52,201,139,.14);color:var(--green);border:1px solid rgba(52,201,139,.4)}
@@ -1682,8 +1686,8 @@ function legFeeHtml(full){
   return '<span class="legfee">ETC ' + etc + ' 元（高速原价 ' + full + ' 元）</span>';
 }
 function guideStepHtml(text, km, min, fee, label){
-  var badges = [legStatHtml(km, min, label), legFeeHtml(fee)].filter(Boolean).join('；');
-  return '<div class="gstep">' + text + (badges ? '；' + badges : '') + '</div>';
+  var badges = [legStatHtml(km, min, label), legFeeHtml(fee)].filter(Boolean).join('');
+  return '<div class="gstep">' + text + (badges ? '；<span class="badges">' + badges + '</span>' : '') + '</div>';
 }
 // 高德 App 复现指引：老人版，直接说「从哪儿到哪儿、选什么偏好」
 function replayGuide(r, v){
