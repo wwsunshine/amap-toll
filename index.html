@@ -515,9 +515,10 @@ var picked = { from: null, to: null };
 var tipStore = { from: [], to: [] };
 
 // 结果缓存：同样的起终点（坐标 4 位小数一致）7 天内直接秒出，不再重跑接口
+// v4：高速主段按收费里程/高速里程校验，避免引擎偶发选择平行国道却显示 1 元；
 // v3：中段改高速优先策略，总价纳入必经地面/桥费；v2 只有中段高速费且中段可能被规划成免费平行路
-var CACHE_KEY = 'amap_result_v3';
-var LEGACY_CACHE_KEYS = ['amap_result_v2', 'amap_result_v1'];
+var CACHE_KEY = 'amap_result_v4';
+var LEGACY_CACHE_KEYS = ['amap_result_v3', 'amap_result_v2', 'amap_result_v1'];
 var ETC_RATE = 0.95;
 // 已明确提示“路线偏好选不走高速”的普通地面段，按用户实际采用的免费走法计费。
 // 高德费用字段偶发把国道入口/匝道估成 1 元；只要存在可避免的费差且不是跨江桥隧，
@@ -986,17 +987,57 @@ async function runPool(tasks, n, onProgress){
 // 注意：不能在顶层读 AMap.DrivingPolicy，脚本是异步加载的，那时 AMap 还不存在
 // skipGap=true 时跳过全局串行节流（给并发池用）
 // trace=true 时用 extensions:'all' 取回 steps，提取经过的大桥/轮渡，供跨江通道判定
-function drive(a, b, kind, skipGap, trace){
+function routeText(st){
+  return String(st.instruction || '').replace(/<[^>]+>/g, '') + ' ' + String(st.road || '');
+}
+function routeInfo(r, trace){
+  var info = {
+    km: r.distance / 1000,
+    min: r.time / 60,
+    toll: parseFloat(r.tolls || 0) || 0,
+    // JS API 字段是 tolls_distance，Web 服务 v5 是 toll_distance；两个都兼容。
+    tollDistance: Number(r.tolls_distance != null ? r.tolls_distance : r.toll_distance) || 0,
+    hwyMeters: 0
+  };
+  if (trace){
+    var bridges = {}, ferry = false;
+    (r.steps || []).forEach(function(st){
+      var txt = routeText(st);
+      if (/高速|快速路/.test(txt)) info.hwyMeters += Number(st.distance || st.step_distance || 0) || 0;
+      var ms = txt.match(/[一-龥A-Za-z0-9]{2,12}?(?:长江大桥|大桥)/g);
+      if (ms) ms.forEach(function(n){ if (n.length >= 3 && !/^(大桥|特大桥)$/.test(n)) bridges[n] = 1; });
+      if (/轮渡|汽渡|渡船|轮渡线/.test(txt)) ferry = true;
+    });
+    info.bridges = Object.keys(bridges);
+    info.ferry = ferry;
+  }
+  return info;
+}
+// 收费站到收费站的高速主段，正常应有较长收费里程或明确高速步骤。
+// 若 10km 以上却只估 1 元、收费里程/高速里程都很短，通常是引擎改选了平行国道。
+function suspiciousHwyInfo(x){
+  if (!x || !(x.km >= 10) || x.toll > 5) return false;
+  var meters = x.km * 1000;
+  var tollRatio = x.tollDistance > 0 ? x.tollDistance / meters : 0;
+  var hwyRatio = x.hwyMeters > 0 ? x.hwyMeters / meters : 0;
+  return tollRatio < 0.5 && hwyRatio < 0.35;
+}
+function hwyCandidateScore(x){
+  if (!x) return -1;
+  return (x.tollDistance || 0) / 1000 + (x.hwyMeters || 0) / 2000 + (x.toll || 0) * 0.2;
+}
+function drive(a, b, kind, skipGap, trace, policyOverride){
   // JS API 2.0 未在类型声明里列出 34，但实测数字策略可用：高速优先。
   // 门到门的收费站间主段若用 LEAST_TIME，会被吸附到平行免费路（如巴陵→冷水铺
   // 14.7km/0 元），与“这段本应走高速”的业务模型不符；主段单独用 hwy=34。
-  var policy = (kind === 'ground')
-    ? AMap.DrivingPolicy.LEAST_FEE
-    : (kind === 'short')
-      ? AMap.DrivingPolicy.LEAST_DISTANCE
-      : (kind === 'hwy')
-        ? 34
-        : AMap.DrivingPolicy.LEAST_TIME;
+  var policy = policyOverride != null ? policyOverride
+    : (kind === 'ground')
+      ? AMap.DrivingPolicy.LEAST_FEE
+      : (kind === 'short')
+        ? AMap.DrivingPolicy.LEAST_DISTANCE
+        : (kind === 'hwy')
+          ? 34
+          : AMap.DrivingPolicy.LEAST_TIME;
   // 单次失败就丢掉一整条候选会让同一路线两次结果不一样，这里给两次重试
   // （撞限流是间歇性的，等 700ms/1400ms 递增退避再试基本能过）
   function attempt(left){
@@ -1008,33 +1049,42 @@ function drive(a, b, kind, skipGap, trace){
         });
         d.search(new AMap.LngLat(a.lng, a.lat), new AMap.LngLat(b.lng, b.lat), function(status, result){
           if (status === 'complete' && result.routes && result.routes.length){
-            var r = result.routes[0];
-            var info = {
-              km: r.distance / 1000,
-              min: r.time / 60,
-              toll: parseFloat(r.tolls || 0) || 0
-            };
-            if (trace){
-              var bridges = {}, ferry = false;
-              (r.steps || []).forEach(function(st){
-                var txt = String(st.instruction || '').replace(/<[^>]+>/g, '') + ' ' + String(st.road || '');
-                var ms = txt.match(/[一-龥A-Za-z0-9]{2,12}?(?:长江大桥|大桥)/g);
-                if (ms) ms.forEach(function(n){ if (n.length >= 3 && !/^(大桥|特大桥)$/.test(n)) bridges[n] = 1; });
-                if (/轮渡|汽渡|渡船|轮渡线/.test(txt)) ferry = true;
-              });
-              info.bridges = Object.keys(bridges);
-              info.ferry = ferry;
+            var candidates = result.routes.map(function(r){ return routeInfo(r, trace); });
+            var info = candidates[0];
+            if (kind === 'hwy' && candidates.length > 1){
+              info = candidates.slice().sort(function(x, y){
+                return hwyCandidateScore(y) - hwyCandidateScore(x);
+              })[0];
+            }
+            // 高速主段被异常规划成免费国道时，同策略短暂退避后重试一次。
+            if (kind === 'hwy' && left > 0 && suspiciousHwyInfo(info)){
+              var delay = (left === 2) ? 700 : 1200;
+              setTimeout(function(){ resolve(attempt(left - 1)); }, delay);
+              return;
             }
             resolve(info);
           } else if (left > 0){
-            var delay = (left === 2) ? 700 : 1400;
-            setTimeout(function(){ resolve(attempt(left - 1)); }, delay);
+            var retryDelay = (left === 2) ? 700 : 1400;
+            setTimeout(function(){ resolve(attempt(left - 1)); }, retryDelay);
           } else resolve(null);
         });
       });
     });
   }
   return attempt(3);
+}
+// 高速主段校验：34 策略连续异常时，再用默认最快策略拉一次，按收费里程/高速里程择优。
+async function driveHwySegment(a, b){
+  var x = await drive(a, b, 'hwy', true, true);
+  if (!suspiciousHwyInfo(x)) return x;
+  await new Promise(function(r){ setTimeout(r, 500); });
+  var y = await drive(a, b, 'hwy', false, true);
+  if (hwyCandidateScore(y) > hwyCandidateScore(x)) x = y;
+  if (!suspiciousHwyInfo(x)) return x;
+  var z = await drive(a, b, 'high', false, true);
+  if (hwyCandidateScore(z) > hwyCandidateScore(x)) x = z;
+  if (x) x.midSuspect = true;
+  return x;
 }
 
 // 收集全部免费路线：「少收费」和「距离最短」两种策略各搜一次，
@@ -1425,7 +1475,7 @@ async function run(){
           }});
         }
         plan.push({ tag: 'mid', idx: p, fn: function(){
-          return withTimeout(drive(pk.en, pk.ex, 'hwy', true, true));
+          return withTimeout(driveHwySegment(pk.en, pk.ex), 12000);
         }});
       })(picks[p], p);
     }
@@ -1478,6 +1528,9 @@ async function run(){
         outKm: Math.round(outs.km * 10) / 10, outMin: Math.round(outs.min),
         inCross: inCross, outCross: outCross,
         midToll: midFee,
+        midTollDistance: Math.round(mid.tollDistance || 0),
+        midHwyMeters: Math.round(mid.hwyMeters || 0),
+        midSuspect: !!mid.midSuspect,
         toll: totalFee,
         etc: Math.round(totalFee * ETC_RATE),
         // Raw 是引擎估价；Fee 是按导航建议实际采用的费用。费差校验后可能把
