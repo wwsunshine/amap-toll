@@ -100,6 +100,21 @@
   button.ghost.clear.danger{color:var(--red)}
   .form-note{margin-top:16px;font-size:12px;line-height:16px;color:var(--dim);text-align:center}
 
+  /* ---------- 最近搜索（默认折叠，最多 20 条） ---------- */
+  .recent{margin-top:12px;border:1px solid var(--s3);border-radius:14px;background:var(--s2);overflow:hidden}
+  .recent[hidden]{display:none}
+  .recent-head{display:flex;align-items:center;justify-content:space-between;width:100%;padding:12px 14px;color:var(--dim2);font-size:14px;line-height:20px;font-weight:600}
+  .recent-head .chev{flex:0 0 auto;margin-left:8px;color:var(--dim);transition:transform 300ms var(--ease)}
+  .recent.open .recent-head .chev{transform:rotate(180deg)}
+  .recent-list{display:none;max-height:280px;overflow-y:auto;border-top:1px solid var(--s3)}
+  .recent.open .recent-list{display:block}
+  .recent-item{display:flex;align-items:center;gap:10px;width:100%;padding:11px 14px;text-align:left;border-bottom:1px solid var(--s3);cursor:pointer}
+  .recent-item:last-child{border-bottom:0}
+  .recent-item:active{background:var(--s3)}
+  .recent-route{flex:1;min-width:0;font-size:14px;line-height:20px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .recent-route .arrow{color:var(--dim);margin:0 6px}
+  .recent-time{flex:0 0 auto;font-size:12px;line-height:18px;color:var(--dim);font-variant-numeric:tabular-nums}
+
   /* ---------- 联想下拉 ---------- */
   .tips{
     position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:30;
@@ -290,6 +305,13 @@
       </div>
     </div>
     <button id="go" type="button">算一下怎么最省</button>
+    <div class="recent" id="recentBox" hidden>
+      <button type="button" class="recent-head" id="recentToggle" aria-expanded="false" aria-controls="recentList">
+        <span>最近搜索（<span id="recentCount">0</span>）</span>
+        <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+      </button>
+      <div class="recent-list" id="recentList"></div>
+    </div>
     <button id="clearHist" type="button" class="ghost clear">清除本机历史</button>
     <p class="form-note">不用注册，算过的记录只留在这台设备的浏览器里。</p>
   </form>
@@ -512,6 +534,90 @@ function localTips(side, kw){
     }
   });
   return out.slice(0, 5);
+}
+
+// ===== 最近搜索：按「起点→终点」整段记录，最多 20 条；点击直接复用坐标并命中缓存 =====
+var TRIP_MAX = 20;
+function recordTrip(from, to){
+  if (!from || !to || from.lng === undefined || to.lng === undefined) return;
+  var h = loadHist();
+  var ck = cacheKey(from, to);
+  var trips = Array.isArray(h.trips) ? h.trips : [];
+  trips = trips.filter(function(t){ return t.ck !== ck; });
+  trips.unshift({
+    ck: ck, ts: Date.now(),
+    fn: from.name, tn: to.name,
+    flng: from.lng, flat: from.lat, tlng: to.lng, tlat: to.lat
+  });
+  h.trips = trips.slice(0, TRIP_MAX);
+  saveHist(h);
+  renderRecent();
+}
+function tripTime(ts){
+  var d = new Date(ts || Date.now()), p = function(n){ return (n < 10 ? '0' : '') + n; };
+  var hm = p(d.getHours()) + ':' + p(d.getMinutes()), now = new Date();
+  if (d.toDateString() === now.toDateString()) return '今天 ' + hm;
+  if (d.getFullYear() === now.getFullYear()) return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
+}
+function renderRecent(){
+  var box = $('recentBox'), list = $('recentList'), cnt = $('recentCount');
+  if (!box || !list) return;
+  var trips = (loadHist().trips || []).slice(0, TRIP_MAX);
+  if (cnt) cnt.textContent = trips.length;
+  if (!trips.length){ box.hidden = true; list.innerHTML = ''; return; }
+  box.hidden = false;
+  list.innerHTML = '';
+  trips.forEach(function(t){
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'recent-item';
+    var route = document.createElement('span'); route.className = 'recent-route';
+    var f = document.createElement('b'); f.textContent = t.fn || '';
+    var ar = document.createElement('span'); ar.className = 'arrow'; ar.textContent = '→';
+    var tt = document.createElement('b'); tt.textContent = t.tn || '';
+    route.appendChild(f); route.appendChild(ar); route.appendChild(tt);
+    var tm = document.createElement('span'); tm.className = 'recent-time'; tm.textContent = tripTime(t.ts);
+    b.appendChild(route); b.appendChild(tm);
+    b.addEventListener('click', function(){ openTrip(t); });
+    list.appendChild(b);
+  });
+}
+function openTrip(t){
+  if (!t || !t.fn || !t.tn || $('go').disabled) return;
+  $('from').value = t.fn;
+  $('to').value = t.tn;
+  $('fromCity').value = '';
+  $('toCity').value = '';
+  picked.from = { lng: t.flng, lat: t.flat, name: t.fn };
+  picked.to   = { lng: t.tlng, lat: t.tlat, name: t.tn };
+  ['fromTips', 'toTips'].forEach(function(id){
+    var el = $(id);
+    if (el){ el.classList.remove('on'); el.innerHTML = ''; }
+  });
+  setStatus('正在打开这条搜索…');
+  run();
+}
+// 老版本只存了分地名历史和结果缓存：用缓存键里的坐标 + view 里的地名一次性补出最近搜索
+function migrateTrips(){
+  var h = loadHist();
+  if (Array.isArray(h.trips)) return;
+  var trips = [];
+  try {
+    var c = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+    Object.keys(c).forEach(function(k){
+      var item = c[k], v = item && item.view;
+      if (!v || !v.fromName || !v.toName) return;
+      var m = /^([-\d.]+),([-\d.]+)\|([-\d.]+),([-\d.]+)$/.exec(k);
+      if (!m) return;
+      trips.push({
+        ck: k, ts: item.ts || 0, fn: v.fromName, tn: v.toName,
+        flng: +m[1], flat: +m[2], tlng: +m[3], tlat: +m[4]
+      });
+    });
+  } catch(e){}
+  trips.sort(function(a, b){ return b.ts - a.ts; });
+  h.trips = trips.slice(0, TRIP_MAX);
+  saveHist(h);
 }
 
 // ===== 输入联想：本地常用/历史先行，高德联想补全 =====
@@ -904,6 +1010,7 @@ async function run(){
     // 记进历史与高频，下次打一个字就联想出来
     recordUse('from', from.name, from.lng, from.lat);
     recordUse('to', to.name, to.lng, to.lat);
+    recordTrip(from, to);
 
     // 同样的起终点 7 天内算过：直接渲染上次结果，秒出
     var ck = cacheKey(from, to);
@@ -1623,13 +1730,29 @@ $('toTop').addEventListener('click', function(){ window.scrollTo({ top: 0, behav
 $('toBottom').addEventListener('click', function(){ window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' }); });
 // 清除本机历史：第一次点变红色「再点一次确认清除」，4 秒内再点才真正删，防误触
 var histArmed = false, histTimer = null;
+// 清除本机数据：历史（含最近搜索、常用联想）+ 全部结果缓存（含旧版本键）
+function clearAllLocalData(){
+  try {
+    var ks = [];
+    for (var i = 0; i < localStorage.length; i++){
+      var k = localStorage.key(i);
+      if (k && k.indexOf('amap_') === 0) ks.push(k);
+    }
+    ks.forEach(function(k){ localStorage.removeItem(k); });
+  } catch(e){}
+  picked.from = null;
+  picked.to = null;
+  var box = $('recentBox');
+  if (box) box.classList.remove('open');
+  renderRecent();
+}
 $('clearHist').addEventListener('click', function(){
   var btn = $('clearHist');
   if (!histArmed){
     histArmed = true;
     btn.textContent = '再点一次确认清除';
     btn.classList.add('danger');
-    setStatus('再点一次就会删掉本机全部历史与常用联想，不点则自动取消');
+    setStatus('再点一次会删掉本机全部搜索历史、常用联想和结果缓存，不点则自动取消');
     clearTimeout(histTimer);
     histTimer = setTimeout(function(){
       histArmed = false;
@@ -1639,11 +1762,19 @@ $('clearHist').addEventListener('click', function(){
     return;
   }
   clearTimeout(histTimer);
-  try { localStorage.removeItem(HIST_KEY); } catch(e){}
+  clearAllLocalData();
   histArmed = false;
   btn.textContent = '清除本机历史';
   btn.classList.remove('danger');
-  setStatus('本机历史与常用联想已清除');
+  setStatus('本机搜索历史与结果缓存已全部清除（当前页面结果保留，刷新后不再恢复）');
+});
+// 最近搜索：默认折叠，仅手动展开；不记忆展开状态，保证每次打开都是收起的
+migrateTrips();
+renderRecent();
+$('recentToggle').addEventListener('click', function(){
+  var box = $('recentBox');
+  var open = box.classList.toggle('open');
+  $('recentToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
 });
 // 脚本可能在高德加载完之后才执行，这里补一次，避免联想没绑上
 if (window.__amapReady) initAutoComplete();
