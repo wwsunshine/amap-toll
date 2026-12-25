@@ -81,6 +81,15 @@
     color:var(--txt);font-size:14px;line-height:20px;font-weight:600;white-space:nowrap;
   }
   button.ghost.loc:disabled{color:#7a7a7a;border-color:var(--s3)}
+  button.icon-btn{
+    flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:44px;
+    border:1px solid var(--s4);border-radius:8px;background:transparent;color:var(--dim2);cursor:pointer;
+  }
+  button.icon-btn.on{color:var(--yellow);border-color:rgba(240,180,41,.55);background:rgba(240,180,41,.08)}
+  .home-hint{margin-top:8px;font-size:12px;line-height:18px;color:var(--dim)}
+  .home-hint[hidden]{display:none}
+  .home-hint b{color:var(--dim2);font-weight:600;word-break:break-all}
+  .linkbtn{background:none;border:0;padding:0;margin-left:8px;color:var(--blue-ink);font-size:12px;line-height:18px;font-weight:600;cursor:pointer}
   #go{
     position:relative;width:100%;margin-top:8px;padding:8px 12px;border-radius:8px;
     background:var(--blue);color:#ffffff;
@@ -284,8 +293,12 @@
           <input id="from" placeholder="请输入起点地点" value="" autocomplete="off">
           <div class="tips" id="fromTips"></div>
         </div>
+        <button id="saveHome" class="icon-btn" type="button" title="把当前起点存为固定位置" aria-label="把当前起点存为固定位置" aria-pressed="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+        </button>
         <button id="loc" class="ghost loc" type="button">我的位置</button>
       </div>
+      <div class="home-hint" id="homeHint" hidden></div>
     </div>
     <div class="field">
       <label for="to">终点</label>
@@ -594,6 +607,7 @@ function openTrip(t){
     var el = $(id);
     if (el){ el.classList.remove('on'); el.innerHTML = ''; }
   });
+  updateHomeStar();
   setStatus('正在打开这条搜索…');
   run();
 }
@@ -691,13 +705,78 @@ function initAutoComplete(){
   bindTips('to', 'toTips');
 }
 
-function locateMe(){
+// ===== 固定出发位置：电脑/代理出口常把系统定位偏到别的城市，校正一次后长期复用 =====
+var HOME_KEY = 'amap_home_v1';
+function loadHome(){
+  try { return JSON.parse(localStorage.getItem(HOME_KEY) || 'null'); }
+  catch(e){ return null; }
+}
+function saveHome(h){
+  try { localStorage.setItem(HOME_KEY, JSON.stringify(h)); } catch(e){}
+}
+function clearHome(){
+  try { localStorage.removeItem(HOME_KEY); } catch(e){}
+}
+function fillHome(h){
+  $('from').value = h.name;
+  picked.from = { lng: h.lng, lat: h.lat, name: h.name };
+  updateHomeStar();
+  setStatus('已用你固定的出发位置：' + h.name + '；若要重新取系统定位，点下方“重新GPS定位”');
+}
+function renderHomeHint(){
+  var el = $('homeHint');
+  if (!el) return;
+  var h = loadHome();
+  if (!h || !h.name){ el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = '';
+  var label = document.createElement('span');
+  label.textContent = '已固定出发地：';
+  var b = document.createElement('b');
+  b.textContent = h.name;
+  var gps = document.createElement('button');
+  gps.type = 'button'; gps.className = 'linkbtn'; gps.setAttribute('data-act', 'gps');
+  gps.textContent = '重新GPS定位';
+  var del = document.createElement('button');
+  del.type = 'button'; del.className = 'linkbtn'; del.setAttribute('data-act', 'clear');
+  del.textContent = '取消固定';
+  el.appendChild(label); el.appendChild(b); el.appendChild(gps); el.appendChild(del);
+}
+function updateHomeStar(){
+  var btn = $('saveHome');
+  if (!btn) return;
+  var h = loadHome(), cur = ($('from').value || '').trim();
+  var on = !!(h && cur && h.name === cur);
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.title = on ? '当前起点已固定（点击可更新保存）' : '把当前起点存为固定位置，定位不准时一键填入';
+}
+async function saveCurrentAsHome(){
+  var addr = ($('from').value || '').trim();
+  if (!addr){ setStatus('先输入或定位到正确的起点，再点☆固定'); return; }
+  var coord;
+  if (picked.from && addr === picked.from.name && picked.from.lng !== undefined){
+    coord = picked.from;
+  } else {
+    setStatus('正在解析起点…');
+    coord = await withTimeout(geocode(addr, $('fromCity').value.trim()));
+  }
+  if (!coord){ setStatus('起点没找到，换个更具体的名称（如“朱河镇朱河小学”）再固定'); return; }
+  var h = { name: coord.name || addr, lng: coord.lng, lat: coord.lat, ts: Date.now() };
+  saveHome(h);
+  renderHomeHint(); updateHomeStar();
+  setStatus('已固定出发位置：' + h.name + '，以后点“我的位置”直接用它');
+}
+function locateMe(forceGps){
   var btn = $('loc');
-  if (!navigator.geolocation){ setStatus('这个浏览器不支持定位，直接输入地点就行'); return; }
+  var home = loadHome();
+  if (!forceGps && home && home.lng !== undefined){ fillHome(home); return; }
+  if (!navigator.geolocation){ setStatus('这个浏览器不支持定位，直接输入地点后点☆固定即可'); return; }
   btn.disabled = true; btn.textContent = '定位中…';
   setStatus('正在取当前位置…浏览器会弹权限，请点允许');
   navigator.geolocation.getCurrentPosition(function(pos){
     var g = wgs84ToGcj02(pos.coords.longitude, pos.coords.latitude);
+    var accM = Math.round(pos.coords.accuracy || 0);
     var gc = new AMap.Geocoder({});
     gc.getAddress([g.lng, g.lat], function(status, result){
       var name = '';
@@ -711,13 +790,17 @@ function locateMe(){
       if (!name) name = g.lng.toFixed(5) + ',' + g.lat.toFixed(5);
       $('from').value = name;
       picked.from = { lng: g.lng, lat: g.lat, name: name };
-      setStatus('已定位：' + name + '，直接点下面按钮算');
+      updateHomeStar();
+      var warn = accM > 3000
+        ? '（系统定位精度约 ' + Math.round(accM / 1000) + ' 公里，可能偏到别的城市；若不对，请直接输入正确起点并点☆固定）'
+        : '（若城市不对，可输入正确起点后点☆固定，避免下次再偏）';
+      setStatus('已定位：' + name + warn);
       btn.disabled = false; btn.textContent = '我的位置';
     });
   }, function(err){
     btn.disabled = false; btn.textContent = '我的位置';
-    setStatus('定位失败：' + (err.code === 1 ? '你拒绝了位置权限' : '拿不到位置信号') + '，手动输入地点也一样用');
-  }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+    setStatus('定位失败：' + (err.code === 1 ? '你拒绝了位置权限' : '拿不到位置信号') + '，可手动输入起点并点☆固定');
+  }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
 }
 
 
@@ -1724,7 +1807,19 @@ function renderView(skipReveal){
 }
 
 $('go').addEventListener('click', run);
-$('loc').addEventListener('click', locateMe);
+$('loc').addEventListener('click', function(){ locateMe(false); });
+$('saveHome').addEventListener('click', saveCurrentAsHome);
+$('from').addEventListener('input', updateHomeStar);
+$('homeHint').addEventListener('click', function(e){
+  var b = e.target.closest('[data-act]');
+  if (!b) return;
+  if (b.getAttribute('data-act') === 'gps'){ locateMe(true); return; }
+  clearHome();
+  renderHomeHint(); updateHomeStar();
+  setStatus('已取消固定出发位置');
+});
+renderHomeHint();
+updateHomeStar();
 // 直达页首 / 页尾：结果列表很长，老人上下翻页不方便
 $('toTop').addEventListener('click', function(){ window.scrollTo({ top: 0, behavior: 'smooth' }); });
 $('toBottom').addEventListener('click', function(){ window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' }); });
@@ -1745,6 +1840,8 @@ function clearAllLocalData(){
   var box = $('recentBox');
   if (box) box.classList.remove('open');
   renderRecent();
+  renderHomeHint();
+  updateHomeStar();
 }
 $('clearHist').addEventListener('click', function(){
   var btn = $('clearHist');
