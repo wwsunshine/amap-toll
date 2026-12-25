@@ -1326,8 +1326,11 @@ var WATER_CROSS = [
     bridgeName: '荆岳长江大桥',
     water: '长江',
     ferryName: '汽车轮渡（轮渡线）',
-    longKm: 35,
-    anchorText: '以朱河小学→巴陵收费站实测为例，轮渡绕行约 122 km、2 小时 30 分（含过江轮渡）'
+    // 高速桥主通道本身可能只有 30km 出头（朱河小学→巴陵桥位段约 32km/41 分），
+    // 但「不走高速」的汽渡/上游绕行代价极大，所以里程、时长任一超过短驳阈值就给实测锚点。
+    longKm: 25,
+    longMin: 30,
+    anchorText: '朱河小学→巴陵收费站实测约 122 km、2 小时 30 分（含过江汽渡）'
   }
 ];
 
@@ -1346,11 +1349,25 @@ function legCross(leg){
         toll: Math.round(leg.toll || 0),
         km: Math.round(leg.km),
         min: Math.round(leg.min),
-        anchor: (leg.km >= c.longKm) ? c.anchorText : ''
+        anchor: (leg.km >= c.longKm || leg.min >= c.longMin) ? c.anchorText : ''
       };
     }
   }
   return null;
+}
+
+// 渲染时再算一次锚点：阈值/文案调整后，旧结果缓存里的 c.anchor 可能为空，
+// 但 c 上仍有 km/min/id，可直接按最新 WATER_CROSS 口径补判，不必让用户清缓存重算。
+function crossAnchor(c){
+  if (!c || !c.id) return '';
+  for (var i = 0; i < WATER_CROSS.length; i++){
+    var def = WATER_CROSS[i];
+    if (def.id === c.id){
+      if (c.km >= def.longKm || c.min >= def.longMin) return def.anchorText;
+      return '';
+    }
+  }
+  return c.anchor || '';
 }
 
 // 收费站名带清楚「哪条高速的入口/出口」，老人照着输入不会选错。
@@ -1377,10 +1394,11 @@ function replayGuide(r, v){
     var diff = (side === 'in') ? r.insToll : r.outsToll;
     var fee  = (side === 'in') ? r.insFee  : r.outsFee;
     if (c){
+      var anchor = crossAnchor(c);
       var s = '这段要过' + c.water + '，主通道是<b>' + c.bridge + '</b>（高速，最省口径约 ' + c.toll + ' 元）';
-      if (c.anchor){
-        s += '。赶时间就正常导航走高速桥；若坚持选「不走高速」，高德会改走' + c.ferryName
-          + '和地方路，' + c.anchor + '，请按时间权衡，别以为只多几分钟';
+      if (anchor){
+        s += '。赶时间建议正常导航走高速桥；若坚持选「不走高速」，会绕到' + c.ferryName
+          + '和地方路；' + anchor + '，请按时间权衡，别以为只多几分钟';
       } else {
         s += '。若选「不走高速」，可能改走' + c.ferryName + '或地方路、明显绕行，请按时间权衡';
       }
