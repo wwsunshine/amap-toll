@@ -176,6 +176,8 @@
   .price-etc .toll-full .tag-etc{color:var(--dim);margin-right:4px}
   .meta{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
   .meta span{background:var(--s3);border-radius:999px;padding:4px 12px;font-size:12px;line-height:16px;font-weight:500;color:var(--dim2);font-variant-numeric:tabular-nums}
+  .meta .mlabel{font-style:normal;color:var(--dim);margin-right:4px;font-weight:500}
+  .meta .mval{color:var(--txt);font-weight:700}
   /* 每段导航后的里程/耗时徽章：把三段拆分直接并入操作步骤，不再单列一行 */
   .guide-block .gstep{margin:6px 0}
   .guide-block .gstep:first-of-type{margin-top:4px}
@@ -1478,7 +1480,7 @@ function renderSameSpot(base, straightKm){
   var html = '<div class="card">'
     + '<div class="top"><div class="name">就在目的地旁边，不用上高速</div>'
     + '<div class="price" style="color:var(--green)">0<small>元</small></div></div>'
-    + '<div class="meta"><span>' + kmTxt + ' km</span><span>' + minTxt + ' 分钟</span><span>两点直线 ' + distTxt + '</span></div>'
+    + '<div class="meta"><span><i class="mlabel">总里程</i><b class="mval">' + kmTxt + ' km</b></span><span><i class="mlabel">总时长</i><b class="mval">' + minTxt + ' 分钟</b></span><span>两点直线 ' + distTxt + '</span></div>'
     + '</div>'
     + '<div class="summary">起终点几乎重合（直线 ' + distTxt + '，开车 ' + kmTxt + ' km / ' + minTxt + ' 分钟）。'
     + '这个距离上高速等于先绕到城外再折回来，<b>直接开过去就行，过路费 0 元</b>。</div>';
@@ -1636,6 +1638,12 @@ function replayGuide(r, v){
     + (stats ? ' ' + stats : '') + '</div>';
 }
 
+// 卡片顶部的总里程/总时长胶囊；这里的合计是上口地面+高速+下口地面，不是到某个收费站的一段。
+function totalMetaHtml(km, hour){
+  return '<span><i class="mlabel">总里程</i><b class="mval">' + km + ' km</b></span>'
+    + '<span><i class="mlabel">总时长</i><b class="mval">' + fmtDur(hour) + '</b></span>';
+}
+
 // 收费卡价格：ETC 折后价整行大号绿色；不打折原价仅在确有差额时以白色小字附在下方。
 // 0 元（免费）或 ETC 无差额时只显示一个主价格，避免重复。
 function tollPriceHtml(toll, etc){
@@ -1669,7 +1677,7 @@ function payCard(r){
   return '<div class="card' + (isBest ? ' hl' : '') + '">'
     + '<div class="top"><div class="name">' + r.entry + ' → ' + r.exit + '</div>'
     + tollPriceHtml(r.toll, r.etc) + '</div>'
-    + '<div class="meta"><span>' + r.km + ' km</span><span>' + fmtDur(r.hour) + '</span></div>'
+    + '<div class="meta">' + totalMetaHtml(r.km, r.hour) + '</div>'
     + (tag ? '<div class="tags">' + tag + '</div>' : '')
     + why
     + nav
@@ -1680,7 +1688,7 @@ function refCard(r, tagClass){
   return '<div class="card">'
     + '<div class="top"><div class="name">' + r.name + '</div>'
     + tollPriceHtml(r.toll, r.etc) + '</div>'
-    + '<div class="meta"><span>' + r.km + ' km</span><span>' + fmtDur(r.hour) + '</span><span>' + r.note + '</span></div>'
+    + '<div class="meta">' + totalMetaHtml(r.km, r.hour) + '<span>' + r.note + '</span></div>'
     + (r.tag ? '<div class="tags"><div class="tag ' + (tagClass || 'best') + '">' + r.tag + '</div></div>' : '')
     + '</div>';
 }
@@ -1707,7 +1715,7 @@ function freeCard(v){
         + '<ol>' + items + '</ol></details>';
     }
     return '<div class="fline">'
-      + '<div class="fhead">路线' + (i + 1) + '：<span class="fnum">' + Math.round(r.km) + ' km，' + fmtDur(r.min / 60) + '</span>'
+      + '<div class="fhead">路线' + (i + 1) + '：<span class="fnum">总里程 ' + Math.round(r.km) + ' km，总时长 ' + fmtDur(r.min / 60) + '</span>'
       + '<span class="fzero">0 元</span></div>'
       + '<div class="fvia">' + via + '</div>'
       + stepsHtml
